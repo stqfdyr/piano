@@ -11,7 +11,7 @@
 //! is not resumable is relayed as it comes: no further requests, and an upstream
 //! failure ends it.
 
-use crate::follow;
+use crate::follow::{self, TargetKind};
 use crate::memo;
 use crate::reach::{self, AttemptLog, CONNECT_RETRIES, Hop, MAX_ATTEMPTS, Reach};
 use crate::relay::{Ctx, logged_path, logged_range};
@@ -879,9 +879,11 @@ async fn attempts(
         if origin {
             crate::image::note_upstream(&spec.budget, &resp);
         }
-        if at_memo && matches!(status, 401 | 403 | 404 | 410 | 500..=599) {
+        if at_memo && !(200..300).contains(&status) && status != 416 {
             // An expired signature, a moved file, a failing host: ask the upstream again.
-            // Other answers are the request's own (416 past the end) and stand.
+            // Hosts answer an expired signature in their own ways (403, 400, a redirect to
+            // an error page), so only a range past the end, the request's own fault,
+            // stands.
             tokio::spawn(drain(Arc::clone(&spec.reach), http, peer));
             forget(&mut hop, &mut at_memo, &mut connect_retries, &mut left);
             last = Some(
@@ -920,6 +922,10 @@ async fn attempts(
             spec.reach
                 .redirects
                 .put(k.clone(), h.clone(), &spec.sites, Instant::now());
+        }
+        let mut resp = resp;
+        if hop.as_ref().is_some_and(|h| h.kind == TargetKind::Follow) {
+            headers::drop_cookies(&mut resp);
         }
         tx.send((id, Msg::Head(Box::new(resp), host)))
             .await

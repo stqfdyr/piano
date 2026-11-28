@@ -1,7 +1,7 @@
 //! Media streams: a stalled or broken upstream body continues from another request.
 
 use piano_e2e::client::{Proto, client};
-use piano_e2e::origin::{Origin, pattern_byte};
+use piano_e2e::origin::{Origin, STREAM_HOST, pattern_byte};
 use piano_e2e::pki::Ca;
 use piano_e2e::relay::{ACCESS_LOG, Relay, RelaySetup};
 use piano_e2e::{ORIGIN_HOST, SITE_HOST};
@@ -178,17 +178,23 @@ fn attempts(line: &serde_json::Value) -> Vec<(u64, u64, bool)> {
 #[tokio::test]
 async fn a_remembered_target_that_fails_is_asked_for_again() {
     let w = world().await;
-    let path = format!("/videos/expired/original.mkv?redirect=1&len={LEN}&plan=-,r403,-&api_key=k");
-    for _ in 0..2 {
-        let got = w.get(Proto::H1, &path, Some("bytes=0-")).await;
-        assert_eq!(got.status, 206);
-        assert_eq!(got.body.unwrap().len() as u64, LEN);
+    // Hosts say a signature expired in their own ways.
+    for (i, code) in [403, 400, 302].into_iter().enumerate() {
+        let key = format!("expired{code}");
+        let path =
+            format!("/videos/{key}/original.mkv?redirect=1&len={LEN}&plan=-,r{code},-&api_key=k");
+        for _ in 0..2 {
+            let got = w.get(Proto::H1, &path, Some("bytes=0-")).await;
+            assert_eq!(got.status, 206, "{code}");
+            assert_eq!(got.body.unwrap().len() as u64, LEN);
+        }
+        assert_eq!(w.origin.redirects(&key), 2);
+        let lines = w.relay.access_lines(ACCESS_LOG, 2 * (i + 1));
+        assert_eq!(
+            attempts(lines.last().unwrap()),
+            [(0, code, true), (0, 302, false), (0, 206, false)]
+        );
     }
-    assert_eq!(w.origin.redirects("expired"), 2);
-    assert_eq!(
-        attempts(&w.relay.access_lines(ACCESS_LOG, 2)[1]),
-        [(0, 403, true), (0, 302, false), (0, 206, false)]
-    );
 }
 
 #[tokio::test]
@@ -244,6 +250,41 @@ async fn targets_are_remembered_per_credentials_and_site_table() {
         assert_eq!(by_header(token).await, 1000);
     }
     assert_eq!(origin.redirects("hdr"), 4);
+}
+
+#[tokio::test]
+async fn cookies_of_a_followed_host_stay_with_the_relay() {
+    let ca = Ca::new("piano e2e");
+    let origin = Origin::start(&ca.leaf(&[ORIGIN_HOST, STREAM_HOST])).await;
+    let roots = [ca.cert_pem()];
+    let relay = Relay::start(&RelaySetup {
+        names: &[STREAM_HOST],
+        ..RelaySetup::new(&ca.leaf(&[SITE_HOST]), &roots, origin.addr.port())
+    });
+    let c = client(ca.cert_der(), SITE_HOST, relay.addr, Proto::H1);
+    let get = |query: &str| {
+        let url = format!(
+            "https://{SITE_HOST}:{}/videos/jar/original.mkv?{query}&len=1000&cookie=1&api_key=k",
+            relay.addr.port()
+        );
+        let req = c.get(url).header("range", "bytes=0-");
+        async move {
+            let res = req.send().await.unwrap();
+            let cookies: Vec<String> = res
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .map(|v| v.to_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(res.bytes().await.unwrap().len(), 1000);
+            cookies
+        }
+    };
+    // A player sends them back to the site, so the next request would be remembered
+    // under other credentials, and the upstream would get the followed host's cookie.
+    assert!(get(&format!("redirect={STREAM_HOST}")).await.is_empty());
+    assert_eq!(get("redirect=1").await, ["file_session=1; Path=/"]);
+    assert_eq!(get("x=1").await, ["file_session=1; Path=/"]);
 }
 
 #[tokio::test]

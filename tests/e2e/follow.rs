@@ -95,6 +95,20 @@ async fn follows_listed_hosts_keeping_path_bytes() {
 }
 
 #[tokio::test]
+async fn cookies_come_only_from_the_upstream_and_its_aliases() {
+    let w = world().await;
+    for proto in [Proto::H1, Proto::H2] {
+        for (host, kept) in [(VOD, 0), (ALIAS, 2)] {
+            let to = format!("https://{host}:{}/__cdn", w.port());
+            let res = w.get(proto, &redirect(&to, 302)).send().await.unwrap();
+            assert_eq!(res.status(), 200);
+            let n = res.headers().get_all("set-cookie").iter().count();
+            assert_eq!(n, kept, "{proto:?} {host}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn credentials_go_only_to_the_upstream_and_its_aliases() {
     let w = world().await;
     let port = w.port();

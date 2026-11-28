@@ -187,6 +187,13 @@ pub fn scrub_response(
     add_hsts(resp)
 }
 
+/// Removes the cookies a redirect target the relay follows on its own sets. The client's
+/// cookies never go to such a target, so its cookies would only travel to the upstream
+/// with every later request, and change what media redirects are remembered under.
+pub fn drop_cookies(resp: &mut ResponseHeader) {
+    resp.remove_header(&SET_COOKIE);
+}
+
 pub fn add_hsts(resp: &mut ResponseHeader) -> Result<()> {
     resp.insert_header(http::header::STRICT_TRANSPORT_SECURITY, HSTS)
 }

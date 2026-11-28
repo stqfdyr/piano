@@ -27,7 +27,9 @@
 //!   (query `len=N`), with single-range support (a Range whose `If-Range` does not match
 //!   the ETag is ignored); see [`Plan`] for `plan=…`. With
 //!   `redirect=1`, `/videos/…` answers 302 to `/__file/{key}` with the other
-//!   parameters. [`Origin::seen`] lists the `Range` of each file request per key.
+//!   parameters (`redirect=HOST`: to `https://HOST:{port}/__file/{key}`), setting a
+//!   session cookie as one upstream does; `cookie=1` makes the file set one too.
+//!   [`Origin::seen`] lists the `Range` of each file request per key.
 //! - `/Items/{key}/Images/{kind}` (also under `/emby`) and `/img/{key}`: an image
 //!   `image {key}` with ETag `"{key}"`, answering a matching If-None-Match with 304.
 //!   Query: `ttl=N` sets `max-age` (default 60, 0 omits Cache-Control; `/img/` always
@@ -939,7 +941,7 @@ async fn media(req: &Request<Incoming>, key: String, state: &State) -> Response<
             .split('&')
             .find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))
     };
-    if req.uri().path().starts_with("/videos/") && param("redirect") == Some("1") {
+    if let Some(to) = param("redirect").filter(|_| req.uri().path().starts_with("/videos/")) {
         *state
             .seqs
             .lock()
@@ -950,9 +952,22 @@ async fn media(req: &Request<Incoming>, key: String, state: &State) -> Response<
             .split('&')
             .filter(|kv| !kv.starts_with("redirect="))
             .collect();
+        // `redirect=1` stays on this host; any other value names the host to go to.
+        let at = if to == "1" {
+            String::new()
+        } else {
+            let port = req
+                .headers()
+                .get("host")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|h| h.rsplit_once(':'))
+                .map_or("443", |(_, p)| p);
+            format!("https://{to}:{port}")
+        };
         return Response::builder()
             .status(StatusCode::FOUND)
-            .header("location", format!("/__file/{key}?{}", rest.join("&")))
+            .header("location", format!("{at}/__file/{key}?{}", rest.join("&")))
+            .header("set-cookie", "redirect_session=1; Path=/")
             .body(full("moved"))
             .unwrap();
     }
@@ -988,6 +1003,9 @@ async fn media(req: &Request<Incoming>, key: String, state: &State) -> Response<
     let mut builder = Response::builder()
         .header(CONTENT_TYPE, "video/x-matroska")
         .header("etag", etag);
+    if param("cookie") == Some("1") {
+        builder = builder.header("set-cookie", "file_session=1; Path=/");
+    }
     if !plan.no_ranges && !plan.unknown_length {
         builder = builder.header(ACCEPT_RANGES, "bytes");
     }

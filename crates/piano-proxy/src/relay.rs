@@ -657,6 +657,13 @@ impl ProxyHttp for Relay {
     ) -> Result<()> {
         let site_host = ctx.site()?.host.clone();
         headers::scrub_response(upstream_response, ctx.target_host()?, &site_host)?;
+        if ctx
+            .hop
+            .as_ref()
+            .is_some_and(|h| h.kind == TargetKind::Follow)
+        {
+            headers::drop_cookies(upstream_response);
+        }
         let Some(rewrite) = ctx.rewrite.as_mut() else {
             return Ok(());
         };
