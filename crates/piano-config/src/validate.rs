@@ -44,6 +44,20 @@ pub enum ValidationError {
          with at least two labels after *."
     )]
     BadFollow { site: String, entry: String },
+    #[error(
+        "site {site:?}: handoff entry {entry:?} must be a lowercase DNS name or *.<domain> \
+         with at least two labels after *."
+    )]
+    BadHandoff { site: String, entry: String },
+    #[error(
+        "site {site:?}: handoff entry {entry:?} covers {host:?}, the upstream, an alias or a \
+         mounted host, which the relay itself serves"
+    )]
+    HandoffCoversUpstream {
+        site: String,
+        entry: String,
+        host: String,
+    },
     #[error("site {site:?}: {entry:?} covers the public host of site {other:?}")]
     FollowCoversSite {
         site: String,
@@ -353,6 +367,33 @@ pub(crate) fn validate(config: &mut Config) -> Result<(), Vec<ValidationError>> 
                 });
             }
         }
+        for entry in &site.handoff {
+            let ok = match entry.strip_prefix("*.") {
+                Some(domain) => is_dns_name(domain),
+                None => is_dns_name(entry),
+            };
+            if !ok {
+                errors.push(ValidationError::BadHandoff {
+                    site: site.name.clone(),
+                    entry: entry.clone(),
+                });
+            }
+            let upstream = UpstreamUrl::parse(&site.upstream).ok().map(|u| u.host);
+            let served = upstream
+                .as_deref()
+                .into_iter()
+                .chain(site.aliases.iter().map(String::as_str))
+                .chain(site.mounts.values().map(String::as_str));
+            for host in served {
+                if host_matches(entry, host) {
+                    errors.push(ValidationError::HandoffCoversUpstream {
+                        site: site.name.clone(),
+                        entry: entry.clone(),
+                        host: host.to_owned(),
+                    });
+                }
+            }
+        }
         for (prefix, host) in &site.mounts {
             let ok = prefix.starts_with('/')
                 && !prefix.ends_with('/')
@@ -377,6 +418,7 @@ pub(crate) fn validate(config: &mut Config) -> Result<(), Vec<ValidationError>> 
             .aliases
             .iter()
             .chain(&site.follow)
+            .chain(&site.handoff)
             .chain(site.mounts.values())
         {
             for (other_name, other_host) in &site_hosts {
@@ -954,6 +996,31 @@ max_connections = 0
 "
             );
             assert_eq!(errors(&text).len(), 1, "{prefix} {host}");
+        }
+    }
+
+    #[test]
+    fn handoff_patterns() {
+        let ok = format!("{MINIMAL}handoff = [\"*.files.example.net\", \"vod.example.net\"]\n");
+        assert_eq!(parse(&ok).unwrap().sites[0].handoff.len(), 2);
+        for (entry, n) in [
+            ("handoff = [\"*.net\"]", 1),
+            ("handoff = [\"Vod.example.net\"]", 1),
+            // The site's own host: a client sent there comes back to the relay.
+            ("handoff = [\"*.example.com\"]", 1),
+            // Hosts the relay serves itself.
+            ("handoff = [\"*.example.net\"]", 1),
+            (
+                "aliases = [\"emby2.example.net\"]\nhandoff = [\"emby2.example.net\"]",
+                1,
+            ),
+            (
+                "mounts = { \"/__vod\" = \"vod.example.net\" }\nhandoff = [\"vod.example.net\"]",
+                1,
+            ),
+        ] {
+            let errs = errors(&format!("{MINIMAL}{entry}\n"));
+            assert_eq!(errs.len(), n, "{entry}: {errs:?}");
         }
     }
 

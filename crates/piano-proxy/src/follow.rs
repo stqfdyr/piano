@@ -1,9 +1,12 @@
 //! Following upstream redirects inside the relay.
 //!
-//! A redirect is never passed to the client: either its target is one the site allows
-//! and the relay requests it itself, or the client gets 502. Path and query bytes are
-//! kept exactly as the upstream sent them.
+//! A redirect is not passed to the client: either its target is one the site allows
+//! and the relay requests it itself, or the client gets 502. The one exception is a
+//! media redirect to a host of the site's `handoff` list, which the client is sent to.
+//! Path and query bytes are kept exactly as the upstream sent them.
 
+use http::HeaderValue;
+use http::header::InvalidHeaderValue;
 use piano_config::{host_matches, is_dns_name};
 
 /// Most redirects followed for one request.
@@ -31,6 +34,14 @@ impl Target {
         } else {
             format!("{}:{}", self.host, self.port)
         }
+    }
+
+    /// An absolute `Location` for the target, for a client sent there itself. The relay
+    /// reaches every target over TLS, so the client is sent to it over TLS too.
+    pub fn location(&self) -> Result<HeaderValue, InvalidHeaderValue> {
+        let mut url = format!("https://{}", self.authority()).into_bytes();
+        url.extend_from_slice(&self.path);
+        HeaderValue::from_bytes(&url)
     }
 }
 
@@ -155,6 +166,8 @@ pub struct FollowRules {
     pub aliases: Vec<String>,
     /// When not empty, the only other hosts followed.
     pub follow: Vec<String>,
+    /// Hosts media redirects send the client to.
+    pub handoff: Vec<String>,
 }
 
 impl FollowRules {
@@ -162,11 +175,21 @@ impl FollowRules {
     pub fn kind(&self, host: &str) -> Option<TargetKind> {
         if host == self.upstream || self.aliases.iter().any(|a| a == host) {
             Some(TargetKind::Upstream)
-        } else if self.follow.is_empty() || self.follow.iter().any(|p| host_matches(p, host)) {
+        } else if self.follow.is_empty()
+            || self.follow.iter().any(|p| host_matches(p, host))
+            || self.hands_off(host)
+        {
             Some(TargetKind::Follow)
         } else {
             None
         }
+    }
+
+    /// Whether a media redirect to `host` (lowercase) goes back to the client. The relay
+    /// still follows redirects there that are not for media, so such a host counts as
+    /// followed too.
+    pub fn hands_off(&self, host: &str) -> bool {
+        self.handoff.iter().any(|p| host_matches(p, host))
     }
 }
 
@@ -284,13 +307,28 @@ mod tests {
     }
 
     #[test]
+    fn locations_for_the_client_are_absolute() {
+        let t = resolve(b"/mnt/%E6%B5%8B.mkv?expires=1&md5=Ab", &base()).unwrap();
+        assert_eq!(
+            t.location().unwrap(),
+            "https://emby.example.net/mnt/%E6%B5%8B.mkv?expires=1&md5=Ab"
+        );
+        let t = resolve(b"http://Files.Example.NET:8080/a?b", &base()).unwrap();
+        assert_eq!(t.location().unwrap(), "https://files.example.net:8080/a?b");
+    }
+
+    #[test]
     fn target_kinds() {
         let rules = FollowRules {
             upstream: "emby.example.net".into(),
             aliases: vec!["emby2.example.net".into()],
             follow: vec!["vod1.example.net".into(), "*.files.example.net".into()],
+            handoff: vec!["*.cdn.example.net".into()],
         };
         assert_eq!(rules.kind("emby.example.net"), Some(TargetKind::Upstream));
+        assert_eq!(rules.kind("a1.cdn.example.net"), Some(TargetKind::Follow));
+        assert!(rules.hands_off("a1.cdn.example.net"));
+        assert!(!rules.hands_off("vod1.example.net") && !rules.hands_off("emby.example.net"));
         assert_eq!(rules.kind("emby2.example.net"), Some(TargetKind::Upstream));
         assert_eq!(rules.kind("vod1.example.net"), Some(TargetKind::Follow));
         assert_eq!(
