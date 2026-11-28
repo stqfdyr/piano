@@ -653,6 +653,8 @@ impl ProxyHttp for Relay {
                 "redirect target as a Location",
             )?;
             upstream_response.insert_header(LOCATION, location)?;
+            // A permanent redirect could be cached for a URL whose signature expires.
+            upstream_response.set_status(302)?;
             ctx.handoff = Some(hop.target.host);
             return Ok(());
         }

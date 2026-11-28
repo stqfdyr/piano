@@ -515,6 +515,11 @@ impl Engine {
             Msg::Handoff(resp, host) => {
                 self.sources.swap_remove(i);
                 if self.head_sent {
+                    // Only a stream's first request hands off; anything else is a bug.
+                    self.error = Some(Error::explain(
+                        ErrorType::InternalError,
+                        "handoff after the head",
+                    ));
                     return Ok(false);
                 }
                 self.send_head(session, ctx, resp, &host, false).await?;
@@ -788,12 +793,17 @@ async fn attempts(
     held: &mut Held,
 ) -> Result<()> {
     let site = spec.site()?;
+    // Only the first request may send the client elsewhere: later ones continue a body
+    // the client is already reading from the relay.
+    let handing = |h: &Hop| id == 0 && site.policy.follow.hands_off(&h.target.host);
     let remembered = spec
         .memo
         .as_deref()
-        .and_then(|k| spec.reach.redirects.get(k, &spec.sites, Instant::now()));
+        .and_then(|k| spec.reach.redirects.get(k, &spec.sites, Instant::now()))
+        .filter(|(h, age)| !handing(h) || *age < memo::HANDOFF_TTL)
+        .map(|(h, _)| h);
     if let Some(h) = &remembered
-        && site.policy.follow.hands_off(&h.target.host)
+        && handing(h)
     {
         return hand_off(id, &h.target, tx).await;
     }
@@ -936,7 +946,9 @@ async fn attempts(
             hops += 1;
             held.conn = None;
             tokio::spawn(drain(Arc::clone(&spec.reach), http, peer));
-            if site.policy.follow.hands_off(&next.target.host) {
+            if handing(&next) {
+                // Not checked: the relay never reads it. The client would get the same
+                // target from the upstream now.
                 if let Some(k) = &spec.memo {
                     spec.reach
                         .redirects
