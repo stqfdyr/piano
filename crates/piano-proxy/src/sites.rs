@@ -96,6 +96,7 @@ impl Policy {
                 .cloned()
                 .collect(),
             follow: site.follow.clone(),
+            handoff: site.handoff.clone(),
         };
         let mounted = site
             .mounts

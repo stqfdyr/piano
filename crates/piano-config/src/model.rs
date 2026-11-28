@@ -274,6 +274,12 @@ pub struct Site {
     /// public addresses; the upstream decides where its media lives.
     #[serde(default)]
     pub follow: Vec<String>,
+    /// Hosts the client is sent to instead of the relay fetching from them: a media
+    /// redirect to one of them goes back to the client, which then reads the file from
+    /// that host directly. Same patterns as `follow`. Empty, the default, follows every
+    /// redirect inside the relay.
+    #[serde(default)]
+    pub handoff: Vec<String>,
     /// Path prefixes answered with 404 instead of being relayed. Matching ignores ASCII
     /// case and an optional leading `/emby`.
     #[serde(default)]

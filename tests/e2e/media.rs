@@ -288,6 +288,86 @@ async fn cookies_of_a_followed_host_stay_with_the_relay() {
 }
 
 #[tokio::test]
+async fn media_redirects_to_a_handoff_host_go_to_the_client() {
+    let ca = Ca::new("piano e2e");
+    let origin = Origin::start(&ca.leaf(&[ORIGIN_HOST, STREAM_HOST])).await;
+    let port = origin.addr.port();
+    let roots = [ca.cert_pem()];
+    let leaf = ca.leaf(&[SITE_HOST]);
+    let handing = format!("handoff = [\"{STREAM_HOST}\"]");
+    let setup = RelaySetup {
+        names: &[STREAM_HOST],
+        site_toml: &handing,
+        ..RelaySetup::new(&leaf, &roots, port)
+    };
+    let relay = Relay::start(&setup);
+    let c = client(ca.cert_der(), SITE_HOST, relay.addr, Proto::H2);
+    let site = |path: &str| format!("https://{SITE_HOST}:{}{path}", relay.addr.port());
+    let video = site(&format!(
+        "/videos/ho/original.mkv?redirect={STREAM_HOST}&len=1000&cookie=1&api_key=k"
+    ));
+    let file = format!("https://{STREAM_HOST}:{port}/__file/ho?len=1000&cookie=1&api_key=k");
+    for method in [
+        reqwest::Method::GET,
+        reqwest::Method::GET,
+        reqwest::Method::HEAD,
+    ] {
+        let res = c
+            .request(method.clone(), &video)
+            .header("range", "bytes=0-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 302, "{method}");
+        let h = res.headers();
+        assert_eq!(h["location"], file.as_str(), "{method}");
+        if method == reqwest::Method::GET {
+            assert_eq!(h["content-length"], "0");
+        }
+        assert!(res.bytes().await.unwrap().is_empty());
+    }
+    // The second GET came from memory; HEAD is relayed as it is and asks again.
+    assert_eq!(origin.redirects("ho"), 2);
+    assert!(
+        origin.seen("ho").is_empty(),
+        "the relay never reads the file"
+    );
+    let lines = relay.access_lines(ACCESS_LOG, 3);
+    let handoffs: Vec<_> = lines.iter().map(|l| l["handoff"].as_str()).collect();
+    assert_eq!(handoffs, [Some(STREAM_HOST); 3]);
+    let up: Vec<usize> = lines
+        .iter()
+        .map(|l| l["up"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(up, [1, 0, 1]);
+
+    // Only media redirects go to the client.
+    let other = site(&format!(
+        "/__redirect?to=https%3A%2F%2F{STREAM_HOST}%3A{port}%2F__echo"
+    ));
+    let res = c.get(other).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert!(relay.access_lines(ACCESS_LOG, 4)[3]["handoff"].is_null());
+
+    // Without the list the relay follows again, at once.
+    relay
+        .reload(&RelaySetup {
+            site_toml: "",
+            ..setup
+        })
+        .unwrap();
+    let res = c
+        .get(&video)
+        .header("range", "bytes=0-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 206);
+    assert_eq!(res.bytes().await.unwrap().len(), 1000);
+    assert_eq!(origin.redirects("ho"), 3);
+}
+
+#[tokio::test]
 async fn a_changed_file_is_not_spliced_together() {
     let w = world().await;
     let path = format!("/videos/changed/stream.mkv?len={LEN}&plan=c100000,ev2");

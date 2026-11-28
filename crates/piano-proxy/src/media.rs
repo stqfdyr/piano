@@ -7,11 +7,13 @@
 //! delivers the next bytes first carries on and the others are dropped. Every request
 //! walks the redirect chain from the client's own URL again, since redirect targets carry
 //! signatures that expire, unless the same target led somewhere in the last minutes
-//! ([`memo`]): then it goes there, and walks the chain again if that fails. A body that
+//! ([`memo`]): then it goes there, and walks the chain again if that fails. A redirect to a
+//! host of the site's `handoff` list goes back to the client instead, which reads the
+//! file from that host itself; a remembered one is handed out without asking. A body that
 //! is not resumable is relayed as it comes: no further requests, and an upstream
 //! failure ends it.
 
-use crate::follow::{self, TargetKind};
+use crate::follow::{self, Target, TargetKind};
 use crate::memo;
 use crate::reach::{self, AttemptLog, CONNECT_RETRIES, Hop, MAX_ATTEMPTS, Reach};
 use crate::relay::{Ctx, logged_path, logged_range};
@@ -29,7 +31,7 @@ use piano_media::{ByteRange, Head, Request, Resume, Stream, StreamGuard};
 use piano_telemetry::{Id, Kind, SiteCounters, Ttfb};
 use pingora_core::protocols::http::v1::client::HttpSession;
 use pingora_core::upstreams::peer::HttpPeer;
-use pingora_error::{Error, ErrorType, Result};
+use pingora_error::{Error, ErrorType, OrErr, Result};
 use pingora_http::{RequestHeader, ResponseHeader};
 use pingora_proxy::Session;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -295,6 +297,8 @@ impl Spec {
 enum Msg {
     /// The final response head of a request, and the host that sent it.
     Head(Box<ResponseHeader>, String),
+    /// A redirect for the client to the host named, which it reads from itself.
+    Handoff(Box<ResponseHeader>, String),
     Data(Bytes),
     /// The body is complete.
     Done,
@@ -500,13 +504,23 @@ impl Engine {
                 if self.head_sent {
                     self.accept(i, &resp, &host);
                 } else {
-                    self.send_head(session, ctx, resp, &host).await?;
+                    self.send_head(session, ctx, resp, &host, true).await?;
                     self.serving = Some(id);
                     self.stream.set_upstream(&host);
                     self.sources[i].at = Some(self.pos);
                     self.sources[i].end = self.resume.as_ref().map_or(u64::MAX, |r| r.end);
                 }
                 Ok(false)
+            }
+            Msg::Handoff(resp, host) => {
+                self.sources.swap_remove(i);
+                if self.head_sent {
+                    return Ok(false);
+                }
+                self.send_head(session, ctx, resp, &host, false).await?;
+                ctx.handoff = Some(host);
+                until_stop(&mut self.stop, finish(session)).await?;
+                Ok(true)
             }
             Msg::Data(data) => self.on_data(session, i, data).await,
             Msg::Done => {
@@ -539,6 +553,7 @@ impl Engine {
         ctx: &mut Ctx,
         mut resp: Box<ResponseHeader>,
         host: &str,
+        media: bool,
     ) -> Result<()> {
         headers::scrub_response(&mut resp, host, &self.spec.site()?.host)?;
         self.resume = Resume::of(&head(&resp));
@@ -555,7 +570,10 @@ impl Engine {
         ctx.ttfb = ctx.start.map(|s| s.elapsed());
         if let Some(t) = ctx.ttfb {
             self.stream.set_ttfb(t);
-            self.spec.counters.record_ttfb(Ttfb::Media, t);
+            // A redirect handed to the client is not the media's first byte.
+            if media {
+                self.spec.counters.record_ttfb(Ttfb::Media, t);
+            }
             ctx.ttfb_counted = true;
         }
         ctx.cf_ray = resp.headers.get("cf-ray").cloned();
@@ -774,6 +792,11 @@ async fn attempts(
         .memo
         .as_deref()
         .and_then(|k| spec.reach.redirects.get(k, &spec.sites, Instant::now()));
+    if let Some(h) = &remembered
+        && site.policy.follow.hands_off(&h.target.host)
+    {
+        return hand_off(id, &h.target, tx).await;
+    }
     // Whether this attempt goes to a remembered target. One that fails is forgotten and
     // the chain walked from the start with attempts of its own.
     let mut at_memo = remembered.is_some();
@@ -911,7 +934,16 @@ async fn attempts(
             )
             .inspect_err(|_| held.conn = None)?;
             hops += 1;
+            held.conn = None;
             tokio::spawn(drain(Arc::clone(&spec.reach), http, peer));
+            if site.policy.follow.hands_off(&next.target.host) {
+                if let Some(k) = &spec.memo {
+                    spec.reach
+                        .redirects
+                        .put(k.clone(), next.clone(), &spec.sites, Instant::now());
+                }
+                return hand_off(id, &next.target, tx).await;
+            }
             hop = Some(next);
             continue;
         }
@@ -958,6 +990,21 @@ async fn attempts(
     Err(last
         .unwrap_or_else(|| Error::explain(ErrorType::InternalError, "no upstream attempt"))
         .into_up())
+}
+
+/// Sends the client to `target` with a redirect of its own, for a host it reads from
+/// directly.
+async fn hand_off(id: u32, target: &Target, tx: &mpsc::Sender<(u32, Msg)>) -> Result<()> {
+    let location = target.location().or_err(
+        ErrorType::InvalidHTTPHeader,
+        "redirect target as a Location",
+    )?;
+    let mut resp = ResponseHeader::build(302, Some(2))?;
+    resp.insert_header(LOCATION, location)?;
+    resp.insert_header(CONTENT_LENGTH, "0")?;
+    tx.send((id, Msg::Handoff(Box::new(resp), target.host.clone())))
+        .await
+        .map_err(|_| abandoned())
 }
 
 pub(crate) async fn exchange(http: &mut HttpSession, req: RequestHeader) -> Result<ResponseHeader> {

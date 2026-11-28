@@ -33,7 +33,7 @@ use pingora_core::modules::http::compression::ResponseCompression;
 use pingora_core::protocols::Digest;
 use pingora_core::protocols::http::compression::Algorithm;
 use pingora_core::upstreams::peer::HttpPeer;
-use pingora_error::{Error, ErrorSource, ErrorType, Result};
+use pingora_error::{Error, ErrorSource, ErrorType, OrErr, Result};
 use pingora_http::authority::{RawTargetAuthority, raw_target_authority};
 use pingora_http::{RequestHeader, ResponseHeader};
 use pingora_proxy::{FailToProxy, ProxyHttp, ProxyWarnLogContext, SHUTDOWN_ENDED, Session};
@@ -108,6 +108,8 @@ pub struct Ctx {
     pub(crate) cache: Option<&'static str>,
     /// What the media engine saw of the stream.
     pub(crate) media: Option<media::MediaLog>,
+    /// The host a media redirect sent the client to, read from directly.
+    pub(crate) handoff: Option<String>,
     /// The bytes sent to the client were counted as they went, by the media engine.
     pub(crate) sent_counted: bool,
     /// The time to first byte was counted when the head went out, by the media engine,
@@ -389,6 +391,7 @@ fn access_line(session: &Session, e: Option<&Error>, end: End, ctx: &Ctx) -> Str
     opt_num(&mut j, "waited_ms", m.map(|m| millis(m.waited)));
     opt_num(&mut j, "starved_ms", m.map(|m| millis(m.starved)));
     opt_num(&mut j, "blocked_ms", m.map(|m| millis(m.blocked)));
+    opt_str(&mut j, "handoff", ctx.handoff.as_deref());
     j.str("end", end.as_str());
     let err = e.map(|e| capped(&e.to_string(), MAX_ERR));
     opt_str(&mut j, "err", err.as_deref());
@@ -642,6 +645,17 @@ impl ProxyHttp for Relay {
             session.req_header().raw_path(),
             location.as_bytes(),
         )?;
+        if ctx.class == RouteClass::Media && ctx.site()?.policy.follow.hands_off(&hop.target.host) {
+            // The client reads from that host itself. A relative Location from a host
+            // other than the site's upstream would mean the site to the client.
+            let location = hop.target.location().or_err(
+                ErrorType::InvalidHTTPHeader,
+                "redirect target as a Location",
+            )?;
+            upstream_response.insert_header(LOCATION, location)?;
+            ctx.handoff = Some(hop.target.host);
+            return Ok(());
+        }
         ctx.hop = Some(hop);
         ctx.hops += 1;
         let mut e = Error::new(FOLLOW);
