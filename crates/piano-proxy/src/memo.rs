@@ -17,10 +17,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-/// How long a redirect target is used without asking again: a tenth of the hour one
-/// upstream signs its file URLs for. A target that refuses, is gone, fails or cannot be
-/// reached is forgotten and the chain walked again at once.
-pub(crate) const TTL: Duration = Duration::from_secs(600);
+/// How long a redirect target is used without asking again. One upstream signs its file
+/// URLs for an hour from each redirect; three quarters of that keeps nearly every seek
+/// of a playing file on the remembered target and leaves a quarter hour before the
+/// signature expires. A target that refuses, is gone, fails or cannot be reached is
+/// forgotten and the chain walked again at once.
+pub(crate) const TTL: Duration = Duration::from_secs(45 * 60);
 
 /// Targets remembered at once: a household plays a few files at a time.
 const MAX: usize = 512;

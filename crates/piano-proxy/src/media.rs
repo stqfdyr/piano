@@ -11,7 +11,7 @@
 //! is not resumable is relayed as it comes: no further requests, and an upstream
 //! failure ends it.
 
-use crate::follow;
+use crate::follow::{self, TargetKind};
 use crate::memo;
 use crate::reach::{self, AttemptLog, CONNECT_RETRIES, Hop, MAX_ATTEMPTS, Reach};
 use crate::relay::{Ctx, logged_path, logged_range};
@@ -920,6 +920,10 @@ async fn attempts(
             spec.reach
                 .redirects
                 .put(k.clone(), h.clone(), &spec.sites, Instant::now());
+        }
+        let mut resp = resp;
+        if hop.as_ref().is_some_and(|h| h.kind == TargetKind::Follow) {
+            headers::drop_cookies(&mut resp);
         }
         tx.send((id, Msg::Head(Box::new(resp), host)))
             .await
