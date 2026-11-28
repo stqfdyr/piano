@@ -178,17 +178,23 @@ fn attempts(line: &serde_json::Value) -> Vec<(u64, u64, bool)> {
 #[tokio::test]
 async fn a_remembered_target_that_fails_is_asked_for_again() {
     let w = world().await;
-    let path = format!("/videos/expired/original.mkv?redirect=1&len={LEN}&plan=-,r403,-&api_key=k");
-    for _ in 0..2 {
-        let got = w.get(Proto::H1, &path, Some("bytes=0-")).await;
-        assert_eq!(got.status, 206);
-        assert_eq!(got.body.unwrap().len() as u64, LEN);
+    // Hosts say a signature expired in their own ways.
+    for (i, code) in [403, 400, 302].into_iter().enumerate() {
+        let key = format!("expired{code}");
+        let path =
+            format!("/videos/{key}/original.mkv?redirect=1&len={LEN}&plan=-,r{code},-&api_key=k");
+        for _ in 0..2 {
+            let got = w.get(Proto::H1, &path, Some("bytes=0-")).await;
+            assert_eq!(got.status, 206, "{code}");
+            assert_eq!(got.body.unwrap().len() as u64, LEN);
+        }
+        assert_eq!(w.origin.redirects(&key), 2);
+        let lines = w.relay.access_lines(ACCESS_LOG, 2 * (i + 1));
+        assert_eq!(
+            attempts(lines.last().unwrap()),
+            [(0, code, true), (0, 302, false), (0, 206, false)]
+        );
     }
-    assert_eq!(w.origin.redirects("expired"), 2);
-    assert_eq!(
-        attempts(&w.relay.access_lines(ACCESS_LOG, 2)[1]),
-        [(0, 403, true), (0, 302, false), (0, 206, false)]
-    );
 }
 
 #[tokio::test]
