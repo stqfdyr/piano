@@ -212,6 +212,18 @@ mod tests {
     }
 
     #[test]
+    fn keys_up_to_the_limit_are_kept() {
+        let at = |len: usize| {
+            let target = format!("/v?api_key={}", "k".repeat(len - "/v?api_key=".len()));
+            key("a", None, &req(&target, &[]))
+        };
+        // Site, start host, target and User-Agent, each followed by a separator.
+        let fits = MAX_KEY - "a".len() - 4;
+        assert_eq!(at(fits).map(|k| k.len()), Some(MAX_KEY));
+        assert_eq!(at(fits + 1), None);
+    }
+
+    #[test]
     fn only_requests_with_credentials_are_kept_and_apart() {
         let k = |t: &str, f: &[(&str, &str)]| key("a", None, &req(t, f));
         assert!(k("/v", &[]).is_none(), "nothing to tell who asks");

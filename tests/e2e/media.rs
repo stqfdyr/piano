@@ -590,6 +590,53 @@ async fn a_client_that_sends_data_early_has_not_given_up() {
     assert_eq!(status["sites"][0]["total"]["media_gave_up"], 0, "{status}");
 }
 
+/// A body that ends early counts the pause it ended in as starving the client.
+#[tokio::test]
+async fn the_pause_a_stream_ends_in_counts_as_starving() {
+    let ca = Ca::new("piano e2e");
+    let origin = Origin::start(&ca.leaf(&[ORIGIN_HOST])).await;
+    let roots = [ca.cert_pem()];
+    let relay = Relay::start(&RelaySetup {
+        read_timeout: Duration::from_secs(2),
+        ..RelaySetup::new(&ca.leaf(&[SITE_HOST]), &roots, origin.addr.port())
+    });
+    let c = client(ca.cert_der(), SITE_HOST, relay.addr, Proto::H1);
+    // The upstream stops for good and the body cannot be resumed: the stream ends at
+    // the read timeout.
+    let url = format!(
+        "https://{SITE_HOST}:{}/videos/stops/stream.mkv?len={LEN}&plan=x.s131072:10000",
+        relay.addr.port()
+    );
+    let res = c.get(url).send().await.unwrap();
+    assert!(res.bytes().await.is_err(), "the body ended early");
+    let line = &relay.access_lines(ACCESS_LOG, 1).await[0];
+    assert_eq!(line["end"], "upstream_timeout", "{line}");
+    let starved = line["starved_ms"].as_u64().unwrap();
+    assert!((1500..3500).contains(&starved), "{line}");
+}
+
+/// Waits for the upstream add up along the redirect chain: the stream gives up once
+/// they reach the read timeout, though no single read took that long.
+#[tokio::test]
+async fn a_slow_redirect_chain_runs_into_the_read_timeout() {
+    let ca = Ca::new("piano e2e");
+    let origin = Origin::start(&ca.leaf(&[ORIGIN_HOST])).await;
+    let roots = [ca.cert_pem()];
+    let relay = Relay::start(&RelaySetup {
+        read_timeout: Duration::from_secs(2),
+        ..RelaySetup::new(&ca.leaf(&[SITE_HOST]), &roots, origin.addr.port())
+    });
+    let c = client(ca.cert_der(), SITE_HOST, relay.addr, Proto::H1);
+    let url = format!(
+        "https://{SITE_HOST}:{}/videos/slow/original.mkv?redirect=1&rdelay_ms=1300&len={LEN}&plan=h1300",
+        relay.addr.port()
+    );
+    let res = c.get(url).header("range", "bytes=0-").send().await.unwrap();
+    assert_eq!(res.status(), 502);
+    let line = &relay.access_lines(ACCESS_LOG, 1).await[0];
+    assert_eq!(line["end"], "upstream_timeout", "{line}");
+}
+
 #[tokio::test]
 async fn a_try_the_upstream_failed_counts_towards_the_wait() {
     let ca = Ca::new("piano e2e");

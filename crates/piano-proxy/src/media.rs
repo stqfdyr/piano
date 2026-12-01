@@ -188,15 +188,11 @@ pub(crate) async fn relay(relay: &Relay, session: &mut Session, ctx: &mut Ctx) -
     let end = Instant::now();
     if engine.head_sent {
         relay.streams.answered(key);
-        if result.is_err() && !engine.stopped {
-            // Ended without the rest of the body. A wait for bytes counts up to here,
-            // unless the client left in what may have been the upstream's pacing.
-            let gap = engine
-                .last_write
-                .map_or(Duration::ZERO, |w| end.saturating_duration_since(w));
-            if !engine.client_left || gap >= HEDGE_AFTER {
-                engine.starve_until(end);
-            }
+        let gap = engine
+            .last_write
+            .map_or(Duration::ZERO, |w| end.saturating_duration_since(w));
+        if result.is_err() && tail_starves(engine.stopped, engine.client_left, gap) {
+            engine.starve_until(end);
         }
     } else {
         // The player asks again after a failure as after giving up.
@@ -220,6 +216,13 @@ pub(crate) async fn relay(relay: &Relay, session: &mut Session, ctx: &mut Ctx) -
     drop(engine);
     ctx.attempts = std::mem::take(&mut *spec.log());
     result
+}
+
+/// Whether a stream that ended without the rest of its body, `gap` after its last
+/// write, was starving the client up to the end: not when the process stopped it, and
+/// when the client left, only if it had waited at least as long as the upstream's pacing.
+fn tail_starves(stopped: bool, client_left: bool, gap: Duration) -> bool {
+    !stopped && (!client_left || gap >= HEDGE_AFTER)
 }
 
 /// The client's request made fit to send upstream: HTTP/1.1, without hop-by-hop fields
@@ -1087,5 +1090,19 @@ pub(crate) async fn drain(reach: Arc<Reach>, mut http: HttpSession, peer: HttpPe
     if matches!(read, Ok(Ok(true))) {
         let idle = peer.options.idle_timeout;
         reach.media.release_http_session(http, &peer, idle).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pause_an_early_end_falls_in_counts_unless_stopped_or_left_in_pacing() {
+        let (short, long) = (HEDGE_AFTER - Duration::from_millis(1), HEDGE_AFTER);
+        assert!(tail_starves(false, false, short), "the upstream broke off");
+        assert!(!tail_starves(true, false, long), "shutdown");
+        assert!(!tail_starves(false, true, short), "left within the pacing");
+        assert!(tail_starves(false, true, long), "left after waiting");
     }
 }

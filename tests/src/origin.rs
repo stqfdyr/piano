@@ -28,7 +28,8 @@
 //!   the ETag is ignored); see [`Plan`] for `plan=…`. With
 //!   `redirect=1`, `/videos/…` answers 302 to `/__file/{key}` with the other
 //!   parameters (`redirect=HOST`: to `https://HOST:{port}/__file/{key}`), setting a
-//!   session cookie as one upstream does; `cookie=1` makes the file set one too.
+//!   session cookie as one upstream does; `rdelay_ms=N` delays that answer, and
+//!   `cookie=1` makes the file set a cookie too.
 //!   [`Origin::seen`] lists the `Range` of each file request per key.
 //! - `/Items/{key}/Images/{kind}` (also under `/emby`) and `/img/{key}`: an image
 //!   `image {key}` with ETag `"{key}"`, answering a matching If-None-Match with 304.
@@ -1005,9 +1006,12 @@ async fn media(req: &Request<Incoming>, key: String, state: &State) -> Response<
             .unwrap()
             .entry(format!("{key}#r"))
             .or_default() += 1;
+        if let Some(ms) = param("rdelay_ms").and_then(|v| v.parse().ok()) {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+        }
         let rest: Vec<&str> = query
             .split('&')
-            .filter(|kv| !kv.starts_with("redirect="))
+            .filter(|kv| !kv.starts_with("redirect=") && !kv.starts_with("rdelay_ms="))
             .collect();
         // `redirect=1` stays on this host; any other value names the host to go to.
         let at = if to == "1" {
