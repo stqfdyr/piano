@@ -1,4 +1,4 @@
-//! Keys of image requests, for sharing fetches and remembering redirects and misses.
+//! Keys of image requests, for remembering redirects and misses.
 
 /// Query parameters that carry client credentials. Images are the same for every
 /// client of a site, so these must not split a key, and they must not be kept.
@@ -44,44 +44,9 @@ pub fn image_key(site: &str, target: &[u8]) -> String {
     key
 }
 
-/// The key of image `key` as a request with these `Accept` lines gets it, for images
-/// whose response says `Vary: Accept` (an image endpoint may answer WebP to a
-/// client that lists it). Whitespace and case, which do not change what the lines mean,
-/// are dropped; bytes outside printable ASCII are escaped so distinct values stay apart.
-pub fn variant_key<'a>(key: &str, accept: impl IntoIterator<Item = &'a [u8]>) -> String {
-    let mut v = String::from(key);
-    v.push('\n');
-    for (i, line) in accept.into_iter().enumerate() {
-        if i > 0 {
-            v.push(',');
-        }
-        let kept: Vec<u8> = line
-            .iter()
-            .filter(|b| !matches!(b, b' ' | b'\t'))
-            .map(u8::to_ascii_lowercase)
-            .collect();
-        v.push_str(&kept.escape_ascii().to_string());
-    }
-    v
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{image_key, variant_key};
-
-    #[test]
-    fn variants_differ_by_what_accept_says() {
-        let k = "s /x?tag=1";
-        let v = |lines: &[&[u8]]| variant_key(k, lines.iter().copied());
-        assert_eq!(v(&[b"image/webp,image/*"]), v(&[b"Image/WebP, image/*"]));
-        assert_ne!(v(&[b"image/webp,image/*"]), v(&[b"image/*"]));
-        assert_ne!(v(&[b"image/*"]), v(&[]));
-        assert_eq!(v(&[]), "s /x?tag=1\n");
-        assert_eq!(v(&[b"image/webp", b" */*"]), "s /x?tag=1\nimage/webp,*/*");
-        assert_ne!(v(&[b"image/webp\xff"]), v(&[b"image/webp\xfe"]));
-        assert_ne!(v(&[b"image/webp\xff"]), v(&[b"image/webp\\xff"]));
-        assert_ne!(variant_key("s /y", [&b"image/*"[..]]), v(&[b"image/*"]));
-    }
+    use super::image_key;
 
     #[test]
     fn credentials_are_dropped_and_parameters_sorted() {

@@ -47,7 +47,7 @@ pub const STATUS_SCHEMA: u32 = 1;
 /// Version of [`ReloadReply`].
 pub const RELOAD_SCHEMA: u32 = 1;
 /// Version of [`CacheStats`] and [`PurgeReply`].
-pub const CACHE_SCHEMA: u32 = 2;
+pub const CACHE_SCHEMA: u32 = 3;
 /// Version of [`UpgradeReply`].
 pub const UPGRADE_SCHEMA: u32 = 1;
 /// Version of [`StopReply`].
@@ -296,15 +296,13 @@ pub struct CacheStats {
     pub missing: u64,
     /// Remembered permanent redirects.
     pub redirects: u64,
-    /// How image requests were answered since start: by an upstream request of their own
-    /// (`fetched`) or one they shared (`coalesced`), with a remembered 404
-    /// (`missing_hits`), or with 429 because the budget did not allow a request in time
-    /// (`shed`).
+    /// How image requests were handled since start: sent to the upstream (`fetched`) or
+    /// straight to a remembered redirect target (`redirect_hits`), or answered here with a
+    /// remembered 404 (`missing_hits`) or with 429 because the budget did not allow a
+    /// request in time (`shed`).
     pub fetched: u64,
-    pub coalesced: u64,
     pub missing_hits: u64,
     pub shed: u64,
-    /// Upstream requests that went straight to a remembered redirect target.
     pub redirect_hits: u64,
     pub upstreams: Vec<UpstreamBudget>,
 }

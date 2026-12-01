@@ -78,8 +78,8 @@ pub(crate) struct MediaLog {
 }
 
 /// A redirect's connection is reused if its body arrives within this time and size.
-pub(crate) const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-pub(crate) const DRAIN_MAX: usize = 64 * 1024;
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const DRAIN_MAX: usize = 64 * 1024;
 
 /// A request with a resumed or hedged response whose head cannot continue the body.
 const MISMATCH: ErrorType = ErrorType::Custom("ResumeMismatch");
@@ -229,7 +229,7 @@ fn tail_starves(stopped: bool, client_left: bool, gap: Duration) -> bool {
 /// and without `Range`, which each request sets itself. The target is already in
 /// origin-form; setting it again drops the scheme and authority an HTTP/2 client's URI
 /// carries, which would otherwise name the site rather than the upstream.
-pub(crate) fn upstream_request(req: &RequestHeader) -> Result<RequestHeader> {
+fn upstream_request(req: &RequestHeader) -> Result<RequestHeader> {
     let mut up = req.clone();
     up.set_version(Version::HTTP_11);
     debug_assert!(req.raw_path().starts_with(b"/"));

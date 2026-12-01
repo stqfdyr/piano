@@ -180,7 +180,6 @@ impl Admin {
             missing: s.missing,
             redirects: s.moved,
             fetched: s.fetched,
-            coalesced: s.coalesced,
             missing_hits: s.missing_hits,
             shed: s.shed,
             redirect_hits: s.moved_hits,

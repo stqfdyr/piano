@@ -142,6 +142,11 @@ mod tests {
         l.insert("big".into(), l.capacity());
         assert!(l.get("big").is_none());
         assert_eq!(l.used(), one(4) * 2);
+        // An entry as heavy as the whole capacity fits, alone.
+        let mut exact = Lru::new(one(4));
+        exact.insert("z".into(), 1usize);
+        exact.insert("a".into(), 4usize);
+        assert_eq!((exact.len(), exact.get("a")), (1, Some(&4)));
     }
 
     #[test]

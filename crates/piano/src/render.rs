@@ -604,12 +604,12 @@ pub fn cache(c: &CacheStats) -> String {
         "images   {} misses and {} redirects remembered",
         c.missing, c.redirects
     );
-    let answered = c.fetched + c.coalesced + c.missing_hits + c.shed;
+    let answered = c.fetched + c.redirect_hits + c.missing_hits + c.shed;
     let _ = writeln!(
         o,
-        "since start  {answered} requests · upstream {} · shared {} · remembered 404 {} · \
-         shed 429 {} · via remembered redirect {}",
-        c.fetched, c.coalesced, c.missing_hits, c.shed, c.redirect_hits
+        "since start  {answered} requests · upstream {} · via remembered redirect {} · \
+         remembered 404 {} · shed 429 {}",
+        c.fetched, c.redirect_hits, c.missing_hits, c.shed
     );
     for u in &c.upstreams {
         let limit = match (u.burst, u.per_sec) {

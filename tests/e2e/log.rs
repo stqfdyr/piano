@@ -48,23 +48,26 @@ async fn lines_carry_the_fields_their_readers_use() {
     assert!(lines[1]["err"].is_string(), "{}", lines[1]);
 }
 
-/// A client that gives up before the answer has left; the upstream it waited for is not
-/// blamed, and a stream the client reset says so rather than how writing to it failed.
+/// A client that gives up, before the answer or while it is being written; the upstream
+/// it waited for is not blamed, and a stream the client reset says so rather than how
+/// writing to it failed.
 #[tokio::test]
 async fn a_client_that_gives_up_is_not_an_upstream_error() {
     let w = world(None, true).await;
     let c = client(w.ca.cert_der(), SITE_HOST, w.relay.addr, Proto::H2);
-    for path in [
-        "/__echo/slow?delay_ms=1500",
-        "/Items/slow/Images/Primary?delay_ms=1500",
-    ] {
-        let req = c.get(url(&w, path)).send();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(300), req)
-                .await
-                .is_err()
-        );
-    }
+    let req = c.get(url(&w, "/__echo/slow?delay_ms=1500")).send();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), req)
+            .await
+            .is_err()
+    );
+    // Reset once the head has arrived, with most of the body still to come.
+    let res = c
+        .get(url(&w, "/videos/big/stream.mkv?len=8000000"))
+        .send()
+        .await
+        .unwrap();
+    drop(res);
     let lines = w.relay.access_lines(ACCESS_LOG, 2).await;
     let line = |class: &str| {
         lines
@@ -76,10 +79,10 @@ async fn a_client_that_gives_up_is_not_an_upstream_error() {
     assert_eq!(api["end"], "client_closed", "{api}");
     assert!(api["up"][0]["error"].is_null(), "{api}");
     assert!(!api["err"].as_str().unwrap().contains("Peer:"), "{api}");
-    let image = line("image");
-    assert_eq!(image["end"], "client_closed", "{image}");
-    let err = image["err"].as_str().unwrap();
-    assert!(err.contains("stream reset, reason"), "{image}");
+    let media = line("media");
+    assert_eq!(media["end"], "client_closed", "{media}");
+    let err = media["err"].as_str().unwrap();
+    assert!(err.contains("stream reset, reason"), "{media}");
 }
 
 #[tokio::test]

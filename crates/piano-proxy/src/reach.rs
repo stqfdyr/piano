@@ -8,7 +8,6 @@ use http::Method;
 use http::header::{AUTHORIZATION, COOKIE, HOST};
 use piano_upstream::{AddrCache, Addrs, Origin, Resolver};
 use pingora_core::connectors::ConnectorOptions;
-use pingora_core::connectors::http::Connector as HttpConnector;
 use pingora_core::connectors::http::v1::Connector;
 use pingora_core::upstreams::peer::HttpPeer;
 use pingora_error::{Error, ErrorSource, ErrorType, Result};
@@ -192,11 +191,9 @@ impl AttemptLog {
 pub(crate) struct Reach {
     pub resolver: Resolver,
     pub follow_addrs: AddrCache,
-    /// Connections for media streams. Pools of their own, here and below: the relay's
-    /// pool belongs to pingora's proxy loop, which offers no way to borrow from it.
+    /// Connections for media streams. A pool of its own: the relay's pool belongs to
+    /// pingora's proxy loop, which offers no way to borrow from it.
     pub media: Connector,
-    /// Connections for image fetches, HTTP/2 where the upstream offers it.
-    pub images: HttpConnector,
     /// Where media requests' redirects led.
     pub redirects: crate::memo::Redirects,
     /// What a new media connection costs per host, for replacing dropped ones.
@@ -216,8 +213,7 @@ impl Reach {
         Self {
             resolver,
             follow_addrs: AddrCache::new(FOLLOW_ADDR_TTL),
-            media: Connector::new(Some(client.clone())),
-            images: HttpConnector::new(Some(client)),
+            media: Connector::new(Some(client)),
             redirects: crate::memo::Redirects::default(),
             spares: Spares::default(),
         }
