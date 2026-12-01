@@ -157,6 +157,8 @@ async fn a_resume_goes_to_the_remembered_target() {
         attempts(&w.relay.access_lines(ACCESS_LOG, 1)[0]),
         [(0, 302, false), (0, 206, false), (1, 206, true)]
     );
+    // Only the resume went to memory; the head came from the walk.
+    assert_eq!(w.relay.access_lines(ACCESS_LOG, 1)[0]["memo"], false);
 }
 
 /// `(src, status, memo)` of each upstream attempt in an access log line.
@@ -190,10 +192,14 @@ async fn a_remembered_target_that_fails_is_asked_for_again() {
         }
         assert_eq!(w.origin.redirects(&key), 2);
         let lines = w.relay.access_lines(ACCESS_LOG, 2 * (i + 1));
+        let last = lines.last().unwrap();
         assert_eq!(
-            attempts(lines.last().unwrap()),
+            attempts(last),
             [(0, code, true), (0, 302, false), (0, 206, false)]
         );
+        // The head came from the walk, not from memory.
+        assert_eq!(last["memo"], false, "{code}");
+        assert_eq!(lines[lines.len() - 2]["memo"], false, "{code}");
     }
 }
 
@@ -207,6 +213,13 @@ async fn an_answer_about_the_request_keeps_the_target() {
         assert_eq!(got.status, want);
     }
     assert_eq!(w.origin.redirects("past"), 1);
+    let memo: Vec<_> = w
+        .relay
+        .access_lines(ACCESS_LOG, 3)
+        .iter()
+        .map(|l| l["memo"].as_bool())
+        .collect();
+    assert_eq!(memo, [Some(false), Some(true), Some(true)]);
 }
 
 #[tokio::test]
@@ -340,6 +353,12 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
         .map(|l| l["up"].as_array().unwrap().len())
         .collect();
     assert_eq!(up, [1, 0, 1]);
+    let memo: Vec<_> = lines.iter().map(|l| l["memo"].as_bool()).collect();
+    assert_eq!(
+        memo,
+        [Some(false), Some(true), None],
+        "HEAD is not a stream"
+    );
 
     // Only media redirects go to the client.
     let other = site(&format!(

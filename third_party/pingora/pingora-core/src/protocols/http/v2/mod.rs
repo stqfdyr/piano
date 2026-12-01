@@ -14,6 +14,7 @@
 
 //! HTTP/2 implementation
 
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use crate::{Error, ErrorType::*, OrErr, Result};
@@ -25,6 +26,33 @@ use h2::SendStream;
 pub mod client;
 pub mod server;
 
+/// The reason the stream was reset with (RST_STREAM or GOAWAY, by either side), once
+/// it was. A write to such a stream fails with an error that does not say so. Only for a
+/// write that already failed: a pending poll leaves a waker that never wakes.
+pub(crate) fn reset_reason(
+    poll_reset: impl FnOnce(&mut Context<'_>) -> Poll<std::result::Result<h2::Reason, h2::Error>>,
+) -> Option<h2::Reason> {
+    match poll_reset(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(Ok(reason)) => Some(reason),
+        _ => None,
+    }
+}
+
+/// The error of a failed write on `writer`, of the same type, naming the reason when the
+/// stream was reset.
+fn write_error<T>(
+    writer: &mut SendStream<Bytes>,
+    e: h2::Error,
+    context: &'static str,
+) -> Result<T> {
+    match reset_reason(|cx| writer.poll_reset(cx)) {
+        Some(reason) => Err(e).or_err_with(WriteError, || {
+            format!("{context}: stream reset, reason: {reason}")
+        }),
+        None => Err(e).or_err(WriteError, context),
+    }
+}
+
 async fn reserve_and_send(
     writer: &mut SendStream<Bytes>,
     remaining: &mut Bytes,
@@ -35,14 +63,20 @@ async fn reserve_and_send(
     let res = std::future::poll_fn(|cx| writer.poll_capacity(cx)).await;
 
     match res {
-        None => Error::e_explain(H2Error, "cannot reserve capacity"),
+        None => match reset_reason(|cx| writer.poll_reset(cx)) {
+            Some(reason) => Error::e_explain(
+                H2Error,
+                format!("cannot reserve capacity: stream reset, reason: {reason}"),
+            ),
+            None => Error::e_explain(H2Error, "cannot reserve capacity"),
+        },
         Some(ready) => {
             let n = ready.or_err(H2Error, "while waiting for capacity")?;
             let remaining_size = remaining.len();
             let data_to_send = remaining.split_to(std::cmp::min(remaining_size, n));
-            writer
-                .send_data(data_to_send, remaining.is_empty() && end)
-                .or_err(WriteError, "while writing h2 request body")?;
+            if let Err(e) = writer.send_data(data_to_send, remaining.is_empty() && end) {
+                return write_error(writer, e, "while writing h2 request body");
+            }
             Ok(())
         }
     }
@@ -59,9 +93,9 @@ pub async fn write_body(
 
     // Cannot poll 0 capacity, so send it directly.
     if remaining.is_empty() {
-        writer
-            .send_data(remaining, end)
-            .or_err(WriteError, "while writing h2 request body")?;
+        if let Err(e) = writer.send_data(remaining, end) {
+            return write_error(writer, e, "while writing h2 request body");
+        }
         return Ok(());
     }
 

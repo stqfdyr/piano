@@ -6,6 +6,7 @@ use piano_e2e::origin::INFO_PUBLIC;
 use piano_e2e::relay::{ACCESS_LOG, RelaySetup};
 use piano_e2e::{ORIGIN_HOST, SITE_HOST};
 use serde_json::Value;
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 fn is_id(v: &Value) -> bool {
@@ -45,6 +46,41 @@ async fn lines_carry_the_fields_their_readers_use() {
     }
     assert_eq!(lines[1]["end"], "redirect_refused");
     assert!(lines[1]["err"].is_string(), "{}", lines[1]);
+}
+
+/// A client that gives up before the answer has left; the upstream it waited for is not
+/// blamed, and a stream the client reset says so rather than how writing to it failed.
+// The origin answers after the client left, while the test waits for the log lines.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_gives_up_is_not_an_upstream_error() {
+    let w = world(None, true).await;
+    let c = client(w.ca.cert_der(), SITE_HOST, w.relay.addr, Proto::H2);
+    for path in [
+        "/__echo/slow?delay_ms=1500",
+        "/Items/slow/Images/Primary?delay_ms=1500",
+    ] {
+        let req = c.get(url(&w, path)).send();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), req)
+                .await
+                .is_err()
+        );
+    }
+    let lines = w.relay.access_lines(ACCESS_LOG, 2);
+    let line = |class: &str| {
+        lines
+            .iter()
+            .find(|l| l["class"] == class)
+            .unwrap_or_else(|| panic!("{class}: {lines:?}"))
+    };
+    let api = line("api");
+    assert_eq!(api["end"], "client_closed", "{api}");
+    assert!(api["up"][0]["error"].is_null(), "{api}");
+    assert!(!api["err"].as_str().unwrap().contains("Peer:"), "{api}");
+    let image = line("image");
+    assert_eq!(image["end"], "client_closed", "{image}");
+    let err = image["err"].as_str().unwrap();
+    assert!(err.contains("stream reset, reason"), "{image}");
 }
 
 #[tokio::test]
