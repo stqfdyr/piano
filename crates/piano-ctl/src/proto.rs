@@ -48,8 +48,6 @@ pub const STATUS_SCHEMA: u32 = 1;
 pub const RELOAD_SCHEMA: u32 = 1;
 /// Version of [`CacheStats`] and [`PurgeReply`].
 pub const CACHE_SCHEMA: u32 = 2;
-/// Version of [`Live`].
-pub const LIVE_SCHEMA: u32 = 2;
 /// Version of [`UpgradeReply`].
 pub const UPGRADE_SCHEMA: u32 = 1;
 /// Version of [`StopReply`].
@@ -80,6 +78,9 @@ pub struct Status {
     pub ttfb_secs: u64,
     /// Problems worth acting on, most severe first.
     pub findings: Vec<Finding>,
+    /// Media streams being relayed now.
+    #[serde(default)]
+    pub streams: Vec<Stream>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -327,38 +328,9 @@ pub struct UpstreamBudget {
     pub waiting: u64,
 }
 
-/// Reply to `live`: what the daemon is doing now, for `piano top`. Counters are
-/// totals since start; a reader takes two replies and divides the difference by the
-/// difference of `uptime_ms`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Live {
-    pub schema: u32,
-    pub version: String,
-    pub pid: u32,
-    /// Milliseconds since start on a clock that only moves forward.
-    pub uptime_ms: u64,
-    pub connections: Connections,
-    /// `None` when the access log is off.
-    pub access_log: Option<String>,
-    /// Upper bounds of the `ttfb` buckets in milliseconds; the last bucket has none.
-    pub ttfb_bounds_ms: Vec<f64>,
-    pub sites: Vec<SiteLive>,
-    pub streams: Vec<StreamLive>,
-    pub cache: CacheStats,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SiteLive {
-    pub name: String,
-    pub total: Counts,
-    /// Bucket counts of the time to first byte since start, by `browse`, `image` and
-    /// `media`. Every key is present.
-    pub ttfb: BTreeMap<String, Vec<u64>>,
-}
-
 /// A media stream being relayed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct StreamLive {
+pub struct Stream {
     pub rid: String,
     pub site: String,
     pub client: Option<String>,

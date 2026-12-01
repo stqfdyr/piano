@@ -2,12 +2,15 @@
 
 use chrono::{Days, FixedOffset, NaiveDate};
 use piano::traffic::{Record, SiteBytes, sum_since};
-use piano_ctl::proto::{CacheStats, Counts, Latency, Level, ReloadReply, Status, UpgradeReply};
+use piano_ctl::proto::{
+    CacheStats, Counts, Latency, Level, ReloadReply, Status, Stream, UpgradeReply,
+};
 use piano_telemetry::Kind;
 use piano_telemetry::metrics::End;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io::IsTerminal;
+use std::net::IpAddr;
 use std::time::{Duration, UNIX_EPOCH};
 
 /// Whether text output uses ANSI colours.
@@ -417,6 +420,9 @@ pub fn status(s: &Status, color: Color) -> String {
             );
         }
     }
+    if !s.streams.is_empty() {
+        streams(&mut o, &s.streams, color);
+    }
     if !s.findings.is_empty() {
         o.push('\n');
     }
@@ -431,6 +437,160 @@ pub fn status(s: &Status, color: Color) -> String {
         }
     }
     o
+}
+
+/// Without body bytes this long a stream counts as stalled; the media engine asks the
+/// upstream a second time then.
+const STALL_MS: u64 = 3_000;
+/// A stall this long is an error.
+const LONG_STALL_MS: u64 = 15_000;
+
+/// The media streams of `piano status`, one line each.
+fn streams(o: &mut String, streams: &[Stream], color: Color) {
+    let _ = writeln!(o, "\n  media streams now");
+    let rows: Vec<([String; 7], Option<Level>, String)> = streams
+        .iter()
+        .map(|x| {
+            let (state, level) = stream_state(x);
+            let position = match (x.position, x.size) {
+                (Some(p), Some(n)) if n > 0 => {
+                    format!(
+                        "{} / {} {:>3}%",
+                        size(p),
+                        size(n),
+                        p.saturating_mul(100) / n
+                    )
+                }
+                (Some(p), _) => size(p),
+                _ => "-".to_owned(),
+            };
+            let cells = [
+                x.site.clone(),
+                x.client.as_deref().map_or_else(|| "-".to_owned(), mask),
+                item(&x.path),
+                position,
+                size(x.sent),
+                x.ttfb_ms
+                    .map_or_else(|| "-".to_owned(), |t| millis(t as f64)),
+                format!("{} · {}", x.hedges, x.resumes),
+            ];
+            (cells, level, state)
+        })
+        .collect();
+    let head = [
+        "site", "client", "item", "position", "sent", "ttfb", "retries",
+    ];
+    let w: Vec<usize> = (0..head.len())
+        .map(|i| {
+            rows.iter()
+                .map(|r| r.0[i].chars().count())
+                .chain([head[i].len()])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let sw = rows
+        .iter()
+        .map(|r| r.2.chars().count())
+        .chain(["state".len()])
+        .max()
+        .unwrap_or(0);
+    let line = |c: [&str; 7], state: &str| {
+        format!(
+            "  {:<w0$} {:<w1$} {:<w2$} {state} {:>w3$} {:>w4$} {:>w5$} {:>w6$}",
+            c[0],
+            c[1],
+            c[2],
+            c[3],
+            c[4],
+            c[5],
+            c[6],
+            w0 = w[0],
+            w1 = w[1],
+            w2 = w[2],
+            w3 = w[3],
+            w4 = w[4],
+            w5 = w[5],
+            w6 = w[6],
+        )
+    };
+    let _ = writeln!(o, "{}  upstream", line(head, &format!("{:<sw$}", "state")));
+    for ((cells, level, state), x) in rows.iter().zip(streams) {
+        let padded = format!("{state:<sw$}");
+        let state = level.map_or_else(|| padded.clone(), |l| color.level(l, &padded));
+        let c = cells.each_ref().map(String::as_str);
+        let _ = writeln!(
+            o,
+            "{}  {}",
+            line(c, &state),
+            x.upstream.as_deref().unwrap_or("-")
+        );
+    }
+}
+
+/// What a stream is doing, and whether that needs attention.
+fn stream_state(s: &Stream) -> (String, Option<Level>) {
+    let secs = |ms: u64| ms / 1000;
+    match s.ttfb_ms {
+        None => {
+            // A player that gave up and asked again for the same bytes has waited since
+            // its first try.
+            let tries = if s.attempt > 1 {
+                format!(" · try {}", s.attempt)
+            } else {
+                String::new()
+            };
+            let ms = s.waited_ms.max(s.age_ms);
+            (format!("waiting {}s{tries}", secs(ms)), Some(Level::Warn))
+        }
+        Some(_) if s.idle_ms < STALL_MS => ("playing".to_owned(), None),
+        // A paused player or a slow link: nothing for the relay to fix.
+        Some(_) if s.client_holds => (format!("held by client {}s", secs(s.idle_ms)), None),
+        Some(_) => {
+            let hedging = if s.in_flight >= 2 { " · hedging" } else { "" };
+            let level = if s.idle_ms >= LONG_STALL_MS {
+                Level::Error
+            } else {
+                Level::Warn
+            };
+            (
+                format!("stalled {}s{hedging}", secs(s.idle_ms)),
+                Some(level),
+            )
+        }
+    }
+}
+
+/// The item a media path is about: the id after `videos`, `audio` or `items`, else
+/// the last path segment.
+fn item(path: &str) -> String {
+    let path = path.split('?').next().unwrap_or(path);
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    for w in segs.windows(2) {
+        if ["videos", "audio", "items"]
+            .iter()
+            .any(|k| w[0].eq_ignore_ascii_case(k))
+        {
+            return w[1].to_owned();
+        }
+    }
+    segs.last().map_or_else(String::new, |s| (*s).to_owned())
+}
+
+/// A client address with only its network part: `203.0.*.*`, `2001:db8:…`; --json has
+/// the whole address.
+fn mask(addr: &str) -> String {
+    match addr.parse::<IpAddr>() {
+        Ok(IpAddr::V4(a)) => {
+            let o = a.octets();
+            format!("{}.{}.*.*", o[0], o[1])
+        }
+        Ok(IpAddr::V6(a)) => {
+            let s = a.segments();
+            format!("{:x}:{:x}:…", s[0], s[1])
+        }
+        Err(_) => addr.to_owned(),
+    }
 }
 
 fn plural(n: usize) -> &'static str {
@@ -724,5 +884,81 @@ mod tests {
             "41.3 GiB"
         );
         assert_eq!(size(1 << 50), "1024.0 TiB");
+    }
+    fn stream(ttfb_ms: Option<u64>, idle_ms: u64) -> Stream {
+        Stream {
+            rid: "r".into(),
+            site: "media".into(),
+            client: Some("203.0.113.9".into()),
+            path: "/emby/Videos/424242/stream.mkv?api_key=x".into(),
+            range: Some("bytes=0-".into()),
+            age_ms: 20_000,
+            sent: 1 << 20,
+            position: Some(1 << 30),
+            size: Some(4 << 30),
+            ttfb_ms,
+            idle_ms,
+            requests: 1,
+            hedges: 0,
+            resumes: 0,
+            in_flight: 1,
+            client_holds: false,
+            upstream: Some("files.example.net".into()),
+            attempt: 1,
+            waited_ms: 20_000,
+        }
+    }
+
+    #[test]
+    fn stream_states() {
+        let state = |s: &Stream| stream_state(s);
+        assert_eq!(state(&stream(Some(180), 100)), ("playing".into(), None));
+        let mut s = stream(Some(180), 5000);
+        assert_eq!(state(&s), ("stalled 5s".into(), Some(Level::Warn)));
+        s.in_flight = 2;
+        assert_eq!(
+            state(&s),
+            ("stalled 5s · hedging".into(), Some(Level::Warn))
+        );
+        s.idle_ms = LONG_STALL_MS;
+        assert_eq!(state(&s).1, Some(Level::Error));
+        s.client_holds = true;
+        assert_eq!(state(&s), ("held by client 15s".into(), None));
+        s.ttfb_ms = None;
+        assert_eq!(state(&s), ("waiting 20s".into(), Some(Level::Warn)));
+        // A later try counts from the first one.
+        (s.attempt, s.waited_ms) = (3, 31_000);
+        assert_eq!(state(&s), ("waiting 31s · try 3".into(), Some(Level::Warn)));
+    }
+
+    #[test]
+    fn items_and_masks() {
+        assert_eq!(item("/emby/Videos/42/stream.mkv?api_key=x"), "42");
+        assert_eq!(item("/Audio/7/universal"), "7");
+        assert_eq!(item("/__cdn/play/abc.mp4"), "abc.mp4");
+        assert_eq!(mask("203.0.113.9"), "203.0.*.*");
+        assert_eq!(mask("2001:db8::1"), "2001:db8:…");
+        assert_eq!(mask("bogus"), "bogus");
+    }
+
+    #[test]
+    fn streams_are_one_line_each() {
+        let mut o = String::new();
+        streams(
+            &mut o,
+            &[stream(Some(180), 100), stream(None, 0)],
+            Color(false),
+        );
+        let lines: Vec<&str> = o.lines().collect();
+        assert_eq!(lines[1], "  media streams now");
+        assert!(lines[2].starts_with("  site "), "{o}");
+        for l in &lines[3..] {
+            assert!(l.contains("203.0.*.*") && l.contains(" 424242 "), "{l}");
+            assert!(l.contains("1.00 GiB / 4.00 GiB  25%"), "{l}");
+            assert!(l.ends_with("  files.example.net"), "{l}");
+        }
+        assert!(lines[3].contains(" playing "), "{o}");
+        assert!(lines[4].contains(" waiting 20s "), "{o}");
+        assert_eq!(lines.len(), 5, "{o}");
     }
 }

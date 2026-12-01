@@ -21,8 +21,8 @@ async fn get(w: &World, proto: Proto, path: &str) -> reqwest::Response {
         .unwrap()
 }
 
-/// The fields `piano log tail` (filters and the readable form) and the problems pane of
-/// `piano top` read, by name and JSON type; they parse the log on their own.
+/// The fields `piano log tail` (filters and the readable form) reads, by name and JSON
+/// type; it parses the log on its own.
 #[tokio::test]
 async fn lines_carry_the_fields_their_readers_use() {
     let w = world(None, true).await;

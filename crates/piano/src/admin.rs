@@ -3,17 +3,17 @@
 use crate::{Live, procfs};
 use log::{LevelFilter, error, info, warn};
 use piano_ctl::proto::{
-    self, CACHE_SCHEMA, CacheStats, Certificate, ConfigState, Connections, Finding, LIVE_SCHEMA,
-    Latency, Level, PurgeReply, RELOAD_SCHEMA, ReloadRecord, ReloadReply, STATUS_SCHEMA, SiteLive,
-    SiteStatus, Status, StreamLive, Traffic, UpstreamBudget,
+    self, CACHE_SCHEMA, CacheStats, Certificate, ConfigState, Connections, Finding, Latency, Level,
+    PurgeReply, RELOAD_SCHEMA, ReloadRecord, ReloadReply, STATUS_SCHEMA, SiteStatus, Status,
+    Stream, Traffic, UpstreamBudget,
 };
 use piano_telemetry::Ttfb;
-use piano_telemetry::latency::{self, BOUNDS_US, Buckets};
+use piano_telemetry::latency::{self, Buckets};
 use piano_telemetry::logger;
 use piano_telemetry::metrics::{Counts, End, STATUS_CLASSES, TtfbBuckets};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Certificates are renewed 30 days before they expire; 14 days left means renewal has
 /// been failing for two weeks.
@@ -46,8 +46,6 @@ pub struct Admin {
     /// Diagnostic log level given on the command line, which the file does not override.
     level_override: Option<LevelFilter>,
     started: SystemTime,
-    /// The same moment on the monotonic clock, for `live`.
-    started_at: Instant,
     /// One reload at a time, whichever way it was asked for.
     reloading: tokio::sync::Mutex<()>,
     state: Mutex<State>,
@@ -63,7 +61,6 @@ impl Admin {
             path,
             level_override,
             started: now,
-            started_at: Instant::now(),
             reloading: tokio::sync::Mutex::new(()),
             state: Mutex::new(State {
                 loaded: now,
@@ -203,35 +200,14 @@ impl Admin {
         }
     }
 
-    /// What `piano top` shows: counters since start and the streams running now.
-    pub fn live_view(&self) -> proto::Live {
-        let live = &self.live;
-        let mut counts = live.metrics.live();
-        let sites = live
-            .sites
-            .load()
-            .iter()
-            .map(|s| {
-                let (total, ttfb) = counts.remove(&s.name).unwrap_or_else(|| {
-                    (Counts::default(), [[0; latency::BUCKETS]; Ttfb::ALL.len()])
-                });
-                SiteLive {
-                    name: s.name.clone(),
-                    total: wire(&total),
-                    ttfb: Ttfb::ALL
-                        .iter()
-                        .zip(ttfb)
-                        .map(|(k, b)| (k.as_str().to_owned(), b.to_vec()))
-                        .collect(),
-                }
-            })
-            .collect();
+    /// The media streams being relayed now.
+    fn streams(&self) -> Vec<Stream> {
         let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
-        let streams = live
+        self.live
             .streams
             .snapshot()
             .iter()
-            .map(|s| StreamLive {
+            .map(|s| Stream {
                 rid: s.rid.clone(),
                 site: s.site.clone(),
                 client: s.client.map(|a| a.to_string()),
@@ -252,19 +228,7 @@ impl Admin {
                 attempt: s.attempt(),
                 waited_ms: ms(s.first_try().elapsed()),
             })
-            .collect();
-        proto::Live {
-            schema: LIVE_SCHEMA,
-            version: env!("CARGO_PKG_VERSION").to_owned(),
-            pid: std::process::id(),
-            uptime_ms: ms(self.started_at.elapsed()),
-            connections: self.connections(),
-            access_log: live.access_log.path().map(|p| p.display().to_string()),
-            ttfb_bounds_ms: BOUNDS_US.iter().map(|&b| b as f64 / 1000.0).collect(),
-            sites,
-            streams,
-            cache: self.cache(),
-        }
+            .collect()
     }
 
     fn connections(&self) -> Connections {
@@ -363,6 +327,7 @@ impl Admin {
             },
             ttfb_secs: report.ttfb_span.as_secs(),
             findings: Vec::new(),
+            streams: self.streams(),
         };
         drop(state);
         status.findings = findings(&status, unix(now));
@@ -720,6 +685,7 @@ mod tests {
             unrouted: Traffic::default(),
             ttfb_secs: 0,
             findings: Vec::new(),
+            streams: Vec::new(),
         }
     }
 

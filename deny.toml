@@ -7,7 +7,7 @@ version = 2
 yanked = "deny"
 # Each ignored advisory says why the crate stays.
 ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono (unmaintained, no vulnerability): local dates of the traffic record and times shown by top" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono (unmaintained, no vulnerability): local dates of the traffic record and times shown by log tail" },
 ]
 
 [licenses]
