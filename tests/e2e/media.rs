@@ -1,6 +1,6 @@
 //! Media streams: a stalled or broken upstream body continues from another request.
 
-use piano_e2e::client::{Proto, client};
+use piano_e2e::client::{Proto, client, connect};
 use piano_e2e::origin::{Origin, STREAM_HOST, pattern_byte};
 use piano_e2e::pki::Ca;
 use piano_e2e::relay::{ACCESS_LOG, Relay, RelaySetup};
@@ -536,6 +536,50 @@ async fn a_player_that_gives_up_before_the_head_asks_again() {
     res.bytes().await.unwrap();
     let last = &relay.access_lines(ACCESS_LOG, 4).await[3];
     assert_eq!(last["attempt"], 1, "{last}");
+}
+
+/// Bytes a client sends while it waits for the head are a protocol error that ends the
+/// stream, not the client giving up.
+#[tokio::test]
+async fn a_client_that_sends_data_early_has_not_given_up() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let ca = Ca::new("piano e2e");
+    let origin = Origin::start(&ca.leaf(&[ORIGIN_HOST])).await;
+    let roots = [ca.cert_pem()];
+    let relay = Relay::start(&RelaySetup {
+        control: true,
+        ..RelaySetup::new(&ca.leaf(&[SITE_HOST]), &roots, origin.addr.port())
+    });
+    let mut io = connect(ca.cert_der(), SITE_HOST, relay.addr, Proto::H1).await;
+    let req = format!(
+        "GET /videos/early/stream.mkv?len={LEN}&plan=h1500,- HTTP/1.1\r\nhost: {SITE_HOST}\r\n\
+         range: bytes=0-\r\n\r\n"
+    );
+    io.write_all(req.as_bytes()).await.unwrap();
+    io.flush().await.unwrap();
+    // Sent with the first, the next request would be read as a pipelined prefix; sent
+    // later, it reaches the relay while the stream waits for its head.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let next = format!("GET /next HTTP/1.1\r\nhost: {SITE_HOST}\r\n\r\n");
+    io.write_all(next.as_bytes()).await.unwrap();
+    io.flush().await.unwrap();
+    let mut answer = Vec::new();
+    // The relay closes without a close_notify; only the bytes matter.
+    let _ = tokio::time::timeout(Duration::from_secs(5), io.read_to_end(&mut answer))
+        .await
+        .expect("connection left open");
+    let head = String::from_utf8_lossy(&answer[..answer.len().min(64)]);
+    assert!(head.starts_with("HTTP/1.1 400"), "{head}");
+    let line = &relay.access_lines(ACCESS_LOG, 1).await[0];
+    assert!(line["status"] == 400 && line["attempt"] == 1, "{line}");
+    let socket = relay.control_socket();
+    let status = tokio::task::spawn_blocking(move || {
+        piano_ctl::call(&socket, "status", Duration::from_secs(5))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(status["sites"][0]["total"]["media_gave_up"], 0, "{status}");
 }
 
 #[tokio::test]
