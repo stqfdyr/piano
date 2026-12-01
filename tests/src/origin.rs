@@ -28,8 +28,8 @@
 //!   the ETag is ignored); see [`Plan`] for `plan=…`. With
 //!   `redirect=1`, `/videos/…` answers 302 to `/__file/{key}` with the other
 //!   parameters (`redirect=HOST`: to `https://HOST:{port}/__file/{key}`), setting a
-//!   session cookie as one upstream does, after `rdelay_ms=N` when given; `cookie=1`
-//!   makes the file set one too.
+//!   session cookie as one upstream does; `rdelay_ms=N` delays that answer, and
+//!   `cookie=1` makes the file set a cookie too.
 //!   [`Origin::seen`] lists the `Range` of each file request per key.
 //! - `/Items/{key}/Images/{kind}` (also under `/emby`) and `/img/{key}`: an image
 //!   `image {key}` with ETag `"{key}"`, answering a matching If-None-Match with 304.

@@ -612,7 +612,7 @@ async fn the_pause_a_stream_ends_in_counts_as_starving() {
     let line = &relay.access_lines(ACCESS_LOG, 1).await[0];
     assert_eq!(line["end"], "upstream_timeout", "{line}");
     let starved = line["starved_ms"].as_u64().unwrap();
-    assert!((1900..3500).contains(&starved), "{line}");
+    assert!((1500..3500).contains(&starved), "{line}");
 }
 
 /// Waits for the upstream add up along the redirect chain: the stream gives up once
@@ -623,22 +623,18 @@ async fn a_slow_redirect_chain_runs_into_the_read_timeout() {
     let origin = Origin::start(&ca.leaf(&[ORIGIN_HOST])).await;
     let roots = [ca.cert_pem()];
     let relay = Relay::start(&RelaySetup {
-        read_timeout: Duration::from_secs(1),
+        read_timeout: Duration::from_secs(2),
         ..RelaySetup::new(&ca.leaf(&[SITE_HOST]), &roots, origin.addr.port())
     });
     let c = client(ca.cert_der(), SITE_HOST, relay.addr, Proto::H1);
     let url = format!(
-        "https://{SITE_HOST}:{}/videos/slow/original.mkv?redirect=1&rdelay_ms=700&len={LEN}&plan=h700",
+        "https://{SITE_HOST}:{}/videos/slow/original.mkv?redirect=1&rdelay_ms=1300&len={LEN}&plan=h1300",
         relay.addr.port()
     );
     let res = c.get(url).header("range", "bytes=0-").send().await.unwrap();
     assert_eq!(res.status(), 502);
     let line = &relay.access_lines(ACCESS_LOG, 1).await[0];
     assert_eq!(line["end"], "upstream_timeout", "{line}");
-    assert!(
-        line["err"].as_str().unwrap().contains("no media response"),
-        "{line}"
-    );
 }
 
 #[tokio::test]

@@ -220,7 +220,7 @@ pub(crate) async fn relay(relay: &Relay, session: &mut Session, ctx: &mut Ctx) -
 
 /// Whether a stream that ended without the rest of its body, `gap` after its last
 /// write, was starving the client up to the end: not when the process stopped it, and
-/// when the client left, only if it had waited longer than the upstream's pacing.
+/// when the client left, only if it had waited at least as long as the upstream's pacing.
 fn tail_starves(stopped: bool, client_left: bool, gap: Duration) -> bool {
     !stopped && (!client_left || gap >= HEDGE_AFTER)
 }
