@@ -17,7 +17,7 @@
 //! - `…/PlaybackInfo` and `/__json…`: [`json_doc`] for the request's `Host`, with
 //!   `x-seen-accept-encoding` echoing the request header and a strong `ETag`. Query
 //!   `pad=N` adds N bytes of padding; `gzip=1` compresses the body whatever the
-//!   request accepts.
+//!   request accepts; `html=1` labels it `text/html` instead of JSON.
 //! - `/System/Ext/ServerDomains`: the origin's name and `alias.example.net`.
 //! - `/embywebsocket`: with `Upgrade: websocket`, 101 and then every byte echoed back
 //!   (no websocket framing); without, 400.
@@ -527,8 +527,13 @@ async fn handle(mut req: Request<Incoming>, state: State) -> Result<Response<Res
             .get("accept-encoding")
             .cloned()
             .unwrap_or_else(|| hyper::header::HeaderValue::from_static(""));
+        let content_type = if param("html") == Some("1") {
+            "text/html; charset=utf-8"
+        } else {
+            "application/json; charset=utf-8"
+        };
         let builder = Response::builder()
-            .header(CONTENT_TYPE, "application/json; charset=utf-8")
+            .header(CONTENT_TYPE, content_type)
             .header("etag", "\"v1\"")
             .header("x-seen-accept-encoding", seen);
         if param("gzip") == Some("1") {

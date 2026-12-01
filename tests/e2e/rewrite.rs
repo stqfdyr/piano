@@ -124,6 +124,27 @@ async fn playback_info_addresses_are_rewritten() {
 }
 
 #[tokio::test]
+async fn bodies_spanning_many_reads_are_rewritten() {
+    let w = world("").await;
+    let pad = 1 << 20;
+    let doc = w.rewritten_doc();
+    let expected = format!(
+        r#"{},"Pad":"{}"}}"#,
+        doc.strip_suffix('}').unwrap(),
+        "a".repeat(pad)
+    );
+    for proto in [Proto::H1, Proto::H2] {
+        let r = w
+            .send(proto, "GET", &format!("{PLAYBACK_INFO}?pad={pad}"), None)
+            .await;
+        assert_eq!(r.status, 200);
+        assert!(r.body == expected.as_bytes(), "{proto:?}");
+    }
+    let lines = w.relay.access_lines(ACCESS_LOG, 2).await;
+    assert!(lines.iter().all(|l| l["rewrite"] == 5), "{lines:?}");
+}
+
+#[tokio::test]
 async fn rewritten_bodies_are_compressed_as_the_client_accepts() {
     let w = world("").await;
     let decoders: [(&str, Decoder); 2] = [("gzip", gunzip), ("br", unbrotli)];
@@ -166,6 +187,20 @@ async fn oversized_bodies_pass_unchanged() {
             r.body == json_doc(&w.origin_host(), pad).as_bytes(),
             "{proto:?}"
         );
+        // Compression applies to what passes on, after the body filter gave up.
+        let r = w
+            .send(
+                proto,
+                "GET",
+                &format!("{PLAYBACK_INFO}?pad={pad}"),
+                Some("gzip"),
+            )
+            .await;
+        assert_eq!(r.header("content-encoding"), "gzip", "{proto:?}");
+        assert!(
+            gunzip(&r.body) == json_doc(&w.origin_host(), pad).as_bytes(),
+            "{proto:?}"
+        );
     }
 }
 
@@ -185,6 +220,10 @@ async fn compressed_upstream_bodies_pass_unchanged() {
         String::from_utf8(gunzip(&r.body)).unwrap(),
         json_doc(&w.origin_host(), 0)
     );
+    // Not collected: the upstream's validator stays strong and nothing was rewritten.
+    assert_eq!(r.header("etag"), "\"v1\"");
+    let line = &w.relay.access_lines(ACCESS_LOG, 1).await[0];
+    assert!(line["rewrite"].is_null(), "{line}");
 }
 
 #[tokio::test]
@@ -265,4 +304,19 @@ async fn one_in_a_hundred_api_responses_is_checked_and_rewritten() {
     // LocalAddress, Url, Esc, Rel and Bare.
     assert_eq!(rewritten[99], Some(5));
     assert_eq!(lines[99]["class"], "api");
+}
+
+#[tokio::test]
+async fn sampled_responses_other_than_json_pass_unchanged() {
+    let w = world("").await;
+    let original = json_doc(&w.origin_host(), 0);
+    for i in 1..=100 {
+        let r = w.send(Proto::H2, "GET", "/__json?html=1", None).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(r.text(), original, "request {i}");
+        let sampled = if i == 100 { "identity" } else { "" };
+        assert_eq!(r.header("x-seen-accept-encoding"), sampled, "request {i}");
+    }
+    let lines = w.relay.access_lines(ACCESS_LOG, 100).await;
+    assert!(lines.iter().all(|l| l["rewrite"].is_null()));
 }
