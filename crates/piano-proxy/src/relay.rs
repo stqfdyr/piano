@@ -392,6 +392,10 @@ fn access_line(session: &Session, e: Option<&Error>, end: End, ctx: &Ctx) -> Str
     opt_num(&mut j, "starved_ms", m.map(|m| millis(m.starved)));
     opt_num(&mut j, "blocked_ms", m.map(|m| millis(m.blocked)));
     opt_str(&mut j, "handoff", ctx.handoff.as_deref());
+    match m.map(|m| m.memo) {
+        Some(v) => j.bool("memo", v),
+        None => j.null("memo"),
+    };
     j.str("end", end.as_str());
     let err = e.map(|e| capped(&e.to_string(), MAX_ERR));
     opt_str(&mut j, "err", err.as_deref());
@@ -784,10 +788,15 @@ impl ProxyHttp for Relay {
         if *e.etype() == FOLLOW {
             return e;
         }
-        if let Some(a) = ctx.attempts.last_mut().filter(|a| a.error.is_none()) {
-            a.error = Some(e.etype().as_str());
-        }
-        let mut e = e.more_context(format!("Peer: {peer}"));
+        // A client that went away says nothing about the upstream.
+        let mut e = if *e.esource() == ErrorSource::Downstream {
+            e
+        } else {
+            if let Some(a) = ctx.attempts.last_mut().filter(|a| a.error.is_none()) {
+                a.error = Some(e.etype().as_str());
+            }
+            e.more_context(format!("Peer: {peer}"))
+        };
         // Once the response has started, another attempt would append a second body.
         if session.response_written().is_some()
             || !session.req_header().method.is_idempotent()

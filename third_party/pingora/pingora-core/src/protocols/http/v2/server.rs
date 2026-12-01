@@ -669,10 +669,24 @@ impl HttpSession {
 
         let resp = Response::from_parts(header.as_owned_parts(), ());
 
-        let body_writer = self.send_response.send_response(resp, end).or_err(
-            ErrorType::WriteError,
-            "while writing h2 response to downstream",
-        )?;
+        let body_writer = match self.send_response.send_response(resp, end) {
+            Ok(w) => w,
+            Err(e) => {
+                return match super::closed_by_peer(|cx| self.send_response.poll_reset(cx)) {
+                    Some(reason) => Error::e_explain(
+                        ErrorType::WriteError,
+                        format!(
+                            "while writing h2 response to downstream: peer closed the stream, \
+                             reason: {reason}"
+                        ),
+                    ),
+                    None => Err(e).or_err(
+                        ErrorType::WriteError,
+                        "while writing h2 response to downstream",
+                    ),
+                };
+            }
+        };
 
         self.response_written = Some(header);
         self.send_response_body = Some(body_writer);

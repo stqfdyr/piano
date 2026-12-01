@@ -340,6 +340,12 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
         .map(|l| l["up"].as_array().unwrap().len())
         .collect();
     assert_eq!(up, [1, 0, 1]);
+    let memo: Vec<_> = lines.iter().map(|l| l["memo"].as_bool()).collect();
+    assert_eq!(
+        memo,
+        [Some(false), Some(true), None],
+        "HEAD is not a stream"
+    );
 
     // Only media redirects go to the client.
     let other = site(&format!(

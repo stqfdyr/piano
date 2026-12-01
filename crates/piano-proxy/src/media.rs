@@ -72,6 +72,8 @@ pub(crate) struct MediaLog {
     pub starved: Duration,
     /// Time spent handing bytes to the client: a full player buffer or a slow link.
     pub blocked: Duration,
+    /// A redirect target from memory was used or handed to the client.
+    pub memo: bool,
 }
 
 /// A redirect's connection is reused if its body arrives within this time and size.
@@ -173,6 +175,7 @@ pub(crate) async fn relay(relay: &Relay, session: &mut Session, ctx: &mut Ctx) -
         rid: ctx.rid,
         stop: relay.stop.watch(),
         client_left: false,
+        handed_from_memo: false,
         stopped: false,
         head_at: None,
         last_write: None,
@@ -209,6 +212,7 @@ pub(crate) async fn relay(relay: &Relay, session: &mut Session, ctx: &mut Ctx) -
             .saturating_duration_since(first_try),
         starved: engine.starved,
         blocked: engine.blocked,
+        memo: engine.handed_from_memo || spec.log().iter().any(|a| a.memo),
     });
     // Requests still running are dropped with the engine; their log entries so far
     // belong to this request.
@@ -297,8 +301,9 @@ impl Spec {
 enum Msg {
     /// The final response head of a request, and the host that sent it.
     Head(Box<ResponseHeader>, String),
-    /// A redirect for the client to the host named, which it reads from itself.
-    Handoff(Box<ResponseHeader>, String),
+    /// A redirect for the client to the host named, which it reads from itself; whether
+    /// the target came from memory.
+    Handoff(Box<ResponseHeader>, String, bool),
     Data(Bytes),
     /// The body is complete.
     Done,
@@ -369,6 +374,8 @@ struct Engine {
     rid: Id,
     /// The client went away; before the head, it gave up waiting.
     client_left: bool,
+    /// The redirect handed to the client came from memory.
+    handed_from_memo: bool,
     /// The process stopped the stream.
     stopped: bool,
     head_at: Option<Instant>,
@@ -512,7 +519,7 @@ impl Engine {
                 }
                 Ok(false)
             }
-            Msg::Handoff(resp, host) => {
+            Msg::Handoff(resp, host, remembered) => {
                 self.sources.swap_remove(i);
                 if self.head_sent {
                     // Only a stream's first request hands off; anything else is a bug.
@@ -524,6 +531,7 @@ impl Engine {
                 }
                 self.send_head(session, ctx, resp, &host, false).await?;
                 ctx.handoff = Some(host);
+                self.handed_from_memo = remembered;
                 until_stop(&mut self.stop, finish(session)).await?;
                 Ok(true)
             }
@@ -805,7 +813,7 @@ async fn attempts(
     if let Some(h) = &remembered
         && handing(h)
     {
-        return hand_off(id, &h.target, tx).await;
+        return hand_off(id, &h.target, true, tx).await;
     }
     // Whether this attempt goes to a remembered target. One that fails is forgotten and
     // the chain walked from the start with attempts of its own.
@@ -954,7 +962,7 @@ async fn attempts(
                         .redirects
                         .put(k.clone(), next.clone(), &spec.sites, Instant::now());
                 }
-                return hand_off(id, &next.target, tx).await;
+                return hand_off(id, &next.target, false, tx).await;
             }
             hop = Some(next);
             continue;
@@ -1006,7 +1014,12 @@ async fn attempts(
 
 /// Sends the client to `target` with a redirect of its own, for a host it reads from
 /// directly.
-async fn hand_off(id: u32, target: &Target, tx: &mpsc::Sender<(u32, Msg)>) -> Result<()> {
+async fn hand_off(
+    id: u32,
+    target: &Target,
+    remembered: bool,
+    tx: &mpsc::Sender<(u32, Msg)>,
+) -> Result<()> {
     let location = target.location().or_err(
         ErrorType::InvalidHTTPHeader,
         "redirect target as a Location",
@@ -1014,9 +1027,12 @@ async fn hand_off(id: u32, target: &Target, tx: &mpsc::Sender<(u32, Msg)>) -> Re
     let mut resp = ResponseHeader::build(302, Some(2))?;
     resp.insert_header(LOCATION, location)?;
     resp.insert_header(CONTENT_LENGTH, "0")?;
-    tx.send((id, Msg::Handoff(Box::new(resp), target.host.clone())))
-        .await
-        .map_err(|_| abandoned())
+    tx.send((
+        id,
+        Msg::Handoff(Box::new(resp), target.host.clone(), remembered),
+    ))
+    .await
+    .map_err(|_| abandoned())
 }
 
 pub(crate) async fn exchange(http: &mut HttpSession, req: RequestHeader) -> Result<ResponseHeader> {

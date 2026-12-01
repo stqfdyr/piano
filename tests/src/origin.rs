@@ -4,7 +4,7 @@
 //! - `/System/Info/Public`: a fixed JSON document, like Emby's; also `/__info`, which
 //!   the relay does not rewrite.
 //! - `/__echo…`: the request line and headers as text, for header assertions; any
-//!   path starting with `/__echo`.
+//!   path starting with `/__echo`. Query `delay_ms=N` waits first.
 //! - `/__redirect?to=LOCATION[&status=N]`: status N (default 302) with the
 //!   percent-decoded `to` as `Location`.
 //! - `/__loop/N`: 302 to `/__loop/N-1`, until `/__loop/0` answers 200 `done`.
@@ -400,6 +400,16 @@ async fn handle(mut req: Request<Incoming>, state: State) -> Result<Response<Res
             .header(CONTENT_TYPE, "application/json; charset=utf-8")
             .body(full(INFO_PUBLIC))
     } else if path.starts_with("/__echo") {
+        let delay = req
+            .uri()
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("delay_ms="))
+            .and_then(|v| v.parse().ok());
+        if let Some(ms) = delay {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+        }
         let mut text = format!(
             "{} {} {:?}\n",
             req.method(),
