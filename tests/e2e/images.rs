@@ -57,9 +57,10 @@ impl World {
         self.get_with(path, &[]).await
     }
 
-    fn cache_fields(&self, n: usize) -> Vec<String> {
+    async fn cache_fields(&self, n: usize) -> Vec<String> {
         self.relay
             .access_lines(ACCESS_LOG, n)
+            .await
             .iter()
             .map(|l| l["cache"].as_str().unwrap_or("-").to_owned())
             .collect()
@@ -84,7 +85,7 @@ async fn every_image_request_reaches_the_upstream() {
         assert!(!got.headers.contains_key("age"), "{:?}", got.headers);
     }
     assert_eq!(w.origin.hits("/emby/Items/a1/Images/Primary"), 2);
-    assert_eq!(w.cache_fields(2), ["fetched", "fetched"]);
+    assert_eq!(w.cache_fields(2).await, ["fetched", "fetched"]);
 }
 
 #[tokio::test]
@@ -109,7 +110,7 @@ async fn images_chosen_by_accept_are_fetched_per_accept() {
         ("webp v1", "webp v1", "image v1")
     );
     // With the first two: the one handed to the plain proxy (no field) and its fetch.
-    let mut fields = w.cache_fields(5);
+    let mut fields = w.cache_fields(5).await;
     fields.sort();
     assert_eq!(fields, ["-", "coalesced", "fetched", "fetched", "fetched"]);
 }
@@ -134,7 +135,7 @@ async fn a_refusal_is_not_shared() {
     assert_eq!((a.status, b.status), (403, 403));
     // The one that waited asked again on its own.
     assert_eq!(w.origin.hits("/Items/d1/Images/Primary"), 2);
-    let mut fields = w.cache_fields(2);
+    let mut fields = w.cache_fields(2).await;
     fields.sort();
     assert_eq!(fields, ["-", "fetched"]);
 }
@@ -160,7 +161,7 @@ async fn permanent_redirects_are_remembered() {
     }
     assert_eq!(w.origin.hits("/Items/r1/Images/Primary"), 1);
     assert_eq!(w.origin.hits("/img/r1"), 3);
-    let lines = w.relay.access_lines(ACCESS_LOG, 3);
+    let lines = w.relay.access_lines(ACCESS_LOG, 3).await;
     assert_eq!(lines[0]["up"].as_array().unwrap().len(), 2);
     assert_eq!(lines[2]["up"].as_array().unwrap().len(), 1);
 }
@@ -182,7 +183,7 @@ async fn missing_images_are_remembered() {
         assert_eq!(w.get("/Items/n1/Images/Logo?codes=404").await.status, 404);
     }
     assert_eq!(w.origin.hits("/Items/n1/Images/Logo"), 1);
-    assert_eq!(w.cache_fields(3), ["fetched", "missing", "missing"]);
+    assert_eq!(w.cache_fields(3).await, ["fetched", "missing", "missing"]);
 }
 
 #[tokio::test]
@@ -193,7 +194,7 @@ async fn concurrent_requests_share_one_fetch() {
         assert_eq!((got.status, got.body.as_str()), (200, "image s1"));
     }
     assert_eq!(w.origin.hits("/Items/s1/Images/Primary"), 1);
-    let mut fields = w.cache_fields(6);
+    let mut fields = w.cache_fields(6).await;
     fields.sort();
     assert_eq!(
         fields,
@@ -244,7 +245,7 @@ async fn an_upstream_429_pauses_image_requests_only() {
     assert_eq!(w.origin.hits("/Items/l2/Images/Primary"), 0);
     // Browsing still reaches the upstream.
     assert_eq!(w.get("/__info").await.status, 200);
-    assert_eq!(w.cache_fields(3), ["fetched", "shed", "-"]);
+    assert_eq!(w.cache_fields(3).await, ["fetched", "shed", "-"]);
 }
 
 #[tokio::test]
@@ -314,7 +315,7 @@ async fn partial_requests_go_to_the_plain_proxy() {
         .await;
     assert_eq!(got.status, 200);
     w.get("/Items/g1/Images/Primary").await;
-    assert_eq!(w.cache_fields(2), ["-", "fetched"]);
+    assert_eq!(w.cache_fields(2).await, ["-", "fetched"]);
 }
 
 #[tokio::test]
@@ -349,5 +350,5 @@ async fn images_of_many_chunks_are_relayed_whole() {
         let got = w.get("/Items/b1/Images/Primary?size=1000000").await;
         assert_eq!((got.status, got.body.len()), (200, 1_000_000));
     }
-    assert_eq!(w.cache_fields(2), ["fetched", "fetched"]);
+    assert_eq!(w.cache_fields(2).await, ["fetched", "fetched"]);
 }

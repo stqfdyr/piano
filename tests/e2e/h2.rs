@@ -58,8 +58,8 @@ impl World {
         set.join_all().await
     }
 
-    fn last_protos(&self) -> Vec<String> {
-        let line = &self.relay.access_lines(ACCESS_LOG, 1)[0];
+    async fn last_protos(&self) -> Vec<String> {
+        let line = &self.relay.access_lines(ACCESS_LOG, 1).await[0];
         line["up"]
             .as_array()
             .unwrap()
@@ -78,7 +78,7 @@ async fn concurrent_api_requests_share_one_upstream_connection() {
         assert!(body.contains("HTTP/2.0"), "{body}");
     }
     assert_eq!(w.origin.connections(), (0, 1));
-    assert_eq!(w.last_protos(), ["h2"]);
+    assert_eq!(w.last_protos().await, ["h2"]);
 }
 
 #[tokio::test]
@@ -92,7 +92,7 @@ async fn concurrent_image_fetches_share_one_upstream_connection() {
         assert!(body.starts_with("image h2img"), "{body}");
     }
     assert_eq!(w.origin.connections(), (0, 1));
-    assert_eq!(w.last_protos(), ["h2"]);
+    assert_eq!(w.last_protos().await, ["h2"]);
 }
 
 #[tokio::test]
@@ -117,7 +117,7 @@ async fn upstream_without_http2_gets_http1() {
     }
     let (status, body) = w.get("/Items/h1img/Images/Primary").await;
     assert_eq!((status, body.as_str()), (200, "image h1img"));
-    assert_eq!(w.last_protos(), ["h1"]);
+    assert_eq!(w.last_protos().await, ["h1"]);
     assert_eq!(w.origin.connections().1, 0);
 }
 
@@ -142,7 +142,7 @@ async fn media_uses_http1() {
         .unwrap();
     assert_eq!(res.status().as_u16(), 200);
     assert_eq!(res.bytes().await.unwrap().len(), 5000);
-    assert_eq!(w.last_protos(), ["h1"]);
+    assert_eq!(w.last_protos().await, ["h1"]);
     let res = client(w.ca.cert_der(), SITE_HOST, w.relay.addr, Proto::H1)
         .head(w.url("/videos/h2m/stream?len=5000"))
         .send()
