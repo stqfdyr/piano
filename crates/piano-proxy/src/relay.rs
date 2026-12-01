@@ -928,6 +928,41 @@ mod tests {
     }
 
     #[test]
+    fn errors_map_to_their_end() {
+        use ErrorSource::{Downstream, Internal, Unset, Upstream};
+        use ErrorType::*;
+        assert_eq!(end_reason(None).as_str(), "ok");
+        for (etype, source, end) in [
+            (REFUSED, Upstream, "redirect_refused"),
+            (TERMINATED, Unset, "shutdown"),
+            (SHUTDOWN_ENDED, Downstream, "shutdown"),
+            (ReadTimedout, Downstream, "client_timeout"),
+            (WriteTimedout, Downstream, "client_timeout"),
+            (H2Error, Downstream, "client_closed"),
+            (ConnectionClosed, Downstream, "client_closed"),
+            (ConnectTimedout, Upstream, "connect_timeout"),
+            (TLSHandshakeTimedout, Upstream, "connect_timeout"),
+            (ConnectRefused, Upstream, "connect_failed"),
+            (InvalidCert, Upstream, "connect_failed"),
+            (ReadTimedout, Upstream, "upstream_timeout"),
+            (WriteTimedout, Upstream, "upstream_timeout"),
+            (ConnectionClosed, Upstream, "upstream_closed"),
+            (ReadError, Upstream, "upstream_closed"),
+            (WriteError, Upstream, "upstream_closed"),
+            (H2Error, Upstream, "upstream_error"),
+            (InvalidHTTPHeader, Internal, "internal"),
+            (InternalError, Unset, "internal"),
+        ] {
+            let e = Error::create(etype.clone(), source.clone(), None, None);
+            assert_eq!(
+                end_reason(Some(&e)).as_str(),
+                end,
+                "{etype:?} from {source:?}"
+            );
+        }
+    }
+
+    #[test]
     fn durations_log_as_whole_milliseconds() {
         assert_eq!(millis(Duration::from_micros(1_500_900)), 1500);
         assert_eq!(millis(Duration::MAX), u64::MAX);

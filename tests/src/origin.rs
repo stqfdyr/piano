@@ -48,6 +48,9 @@
 //!   one starting with [`ELSEWHERE_UA`] gets the stream URL on [`STREAM_HOST`] and images
 //!   moved, as some upstreams answer some players. `/videos/` media paths are also served
 //!   under `/emby`.
+//! - `/__drop/{key}`: no answer; the connection is reset (HTTP/1) or the stream closed
+//!   (HTTP/2), as by an upstream or firewall that dropped a pooled connection.
+//!   [`Origin::dropped`] counts them per key.
 //! - anything else: 404.
 
 use crate::pki::Leaf;
@@ -66,12 +69,13 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::os::fd::AsFd;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Sleep;
@@ -243,12 +247,40 @@ impl Origin {
                     let is_h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
                     conn_counter[usize::from(is_h2)].fetch_add(1, Ordering::Relaxed);
                     let _open = Open::count(open);
+                    // A second handle on the socket, so that a request can turn the
+                    // connection's close into a reset.
+                    let resettable = tls
+                        .get_ref()
+                        .0
+                        .as_fd()
+                        .try_clone_to_owned()
+                        .map(|fd| TcpSocket::from_std_stream(fd.into()))
+                        .expect("duplicate the origin socket");
+                    let resettable = Arc::new(Mutex::new(Some(resettable)));
                     let service = service_fn(move |req| {
                         counter.fetch_add(1, Ordering::Relaxed);
                         let head = req.method() == hyper::Method::HEAD;
+                        let dropped = dropped_key(req.uri().path()).inspect(|key| {
+                            *state
+                                .seqs
+                                .lock()
+                                .unwrap()
+                                .entry(format!("drop:{key}"))
+                                .or_default() += 1;
+                        });
+                        let dropped = dropped.is_some();
+                        if dropped
+                            && !is_h2
+                            && let Some(socket) = resettable.lock().unwrap().take()
+                        {
+                            socket.set_zero_linger().unwrap();
+                        }
                         let response = handle(req, state.clone());
                         async move {
-                            let mut response = response.await?;
+                            if dropped {
+                                return Err(std::io::Error::other("scripted drop"));
+                            }
+                            let Ok(mut response) = response.await;
                             // HTTP/1 drops the body of a HEAD response, but HTTP/2 sends
                             // whatever it is given, which the client treats as a
                             // protocol error.
@@ -261,7 +293,7 @@ impl Origin {
                                 }
                                 *response.body_mut() = full(Bytes::new());
                             }
-                            Ok::<_, Infallible>(response)
+                            Ok(response)
                         }
                     });
                     let builder = auto::Builder::new(TokioExecutor::new());
@@ -310,6 +342,12 @@ impl Origin {
     pub fn seen(&self, key: &str) -> Vec<Option<String>> {
         let seen = self.state.seen.lock().unwrap();
         seen.get(key).cloned().unwrap_or_default()
+    }
+
+    /// Requests to `/__drop/{key}`.
+    pub fn dropped(&self, key: &str) -> usize {
+        let seqs = self.state.seqs.lock().unwrap();
+        seqs.get(&format!("drop:{key}")).copied().unwrap_or(0)
     }
 
     /// Requests for image path `path` (without query).
@@ -368,6 +406,10 @@ fn full(body: impl Into<Bytes>) -> ResBody {
     Full::new(body.into())
         .map_err(|never: Infallible| match never {})
         .boxed()
+}
+
+fn dropped_key(path: &str) -> Option<&str> {
+    path.strip_prefix("/__drop/").filter(|k| !k.is_empty())
 }
 
 async fn handle(mut req: Request<Incoming>, state: State) -> Result<Response<ResBody>, Infallible> {
