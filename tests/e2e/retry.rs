@@ -1,4 +1,5 @@
-//! Upstream attempts repeated before the response starts: only when no upstream answered.
+//! Upstream attempts repeated before the response starts: after failing to connect, or
+//! for an idempotent request whose pooled connection failed before any answer.
 
 use piano_e2e::client::{Proto, client};
 use piano_e2e::origin::{Origin, PROBE_PASSWORD, PROBE_USER};
@@ -9,24 +10,27 @@ use std::net::IpAddr;
 
 struct World {
     ca: Ca,
-    _origin: Origin,
+    origin: Origin,
     relay: Relay,
 }
 
 /// The origin listens on 127.0.0.1 only; the relay resolves its name to `ips`.
 async fn world(ips: &[IpAddr]) -> World {
+    world_with(ips, "", true).await
+}
+
+/// As [`world`], with `site_toml` added to the site and the origin's certificate
+/// trusted or not.
+async fn world_with(ips: &[IpAddr], site_toml: &str, trusted: bool) -> World {
     let ca = Ca::new("piano e2e");
     let origin = Origin::start(&ca.leaf(&[ORIGIN_HOST])).await;
-    let roots = [ca.cert_pem()];
+    let roots = if trusted { vec![ca.cert_pem()] } else { vec![] };
     let relay = Relay::start(&RelaySetup {
         origin_ips: ips,
+        site_toml,
         ..RelaySetup::new(&ca.leaf(&[SITE_HOST]), &roots, origin.addr.port())
     });
-    World {
-        ca,
-        _origin: origin,
-        relay,
-    }
+    World { ca, origin, relay }
 }
 
 impl World {
@@ -49,18 +53,7 @@ fn ip(last: u8) -> IpAddr {
 /// except for a request that is not idempotent: the upstream may have acted on it.
 #[tokio::test]
 async fn only_idempotent_requests_are_retried_after_a_pooled_connection_resets() {
-    let ca = Ca::new("piano e2e");
-    let origin = Origin::start(&ca.leaf(&[ORIGIN_HOST])).await;
-    let roots = [ca.cert_pem()];
-    let relay = Relay::start(&RelaySetup {
-        site_toml: "h2 = false",
-        ..RelaySetup::new(&ca.leaf(&[SITE_HOST]), &roots, origin.addr.port())
-    });
-    let w = World {
-        ca,
-        _origin: origin,
-        relay,
-    };
+    let w = world_with(&[], "h2 = false", true).await;
     // The retry lands on a new connection, which the origin resets too.
     for (i, (method, key, tries)) in [("GET", "get", 2), ("POST", "post", 1)]
         .into_iter()
@@ -70,7 +63,7 @@ async fn only_idempotent_requests_are_retried_after_a_pooled_connection_resets()
         assert_eq!(w.send(Proto::H1, "GET", "/__info").await.0, 200);
         let (status, _) = w.send(Proto::H1, method, &format!("/__drop/{key}")).await;
         assert_eq!(status, 502, "{method}");
-        assert_eq!(w._origin.dropped(key), tries, "{method}");
+        assert_eq!(w.origin.dropped(key), tries, "{method}");
         let l = &w.relay.access_lines(ACCESS_LOG, 2 * i + 2).await[2 * i + 1];
         let reused: Vec<_> = l["up"]
             .as_array()
@@ -92,22 +85,15 @@ async fn only_idempotent_requests_are_retried_after_a_pooled_connection_resets()
 /// host, so the next address is not tried.
 #[tokio::test]
 async fn an_untrusted_certificate_is_not_retried_on_another_address() {
-    let ca = Ca::new("piano e2e");
-    let origin = Origin::start(&ca.leaf(&[ORIGIN_HOST])).await;
     // Nothing listens on 127.0.0.2.
-    let relay = Relay::start(&RelaySetup {
-        origin_ips: &[ip(1), ip(2)],
-        ..RelaySetup::new(&ca.leaf(&[SITE_HOST]), &[], origin.addr.port())
-    });
-    let w = World {
-        ca,
-        _origin: origin,
-        relay,
-    };
+    let w = world_with(&[ip(1), ip(2)], "", false).await;
     assert_eq!(w.send(Proto::H1, "GET", "/__info").await.0, 502);
     let l = &w.relay.access_lines(ACCESS_LOG, 1).await[0];
+    assert_eq!(l["end"], "connect_failed", "{l}");
     assert_eq!(l["up"].as_array().unwrap().len(), 1, "{l}");
-    assert_eq!(w._origin.requests(), 0);
+    assert_eq!(l["up"][0]["error"], "TLSHandshakeFailure", "{l}");
+    assert!(l["err"].as_str().unwrap().contains("UnknownIssuer"), "{l}");
+    assert_eq!(w.origin.requests(), 0);
 }
 
 #[tokio::test]
@@ -130,7 +116,7 @@ async fn refused_connection_moves_to_the_next_address() {
         assert_eq!(w.send(Proto::H1, "GET", &path).await, (200, "1".into()));
     }
     let l = &w.relay.access_lines(ACCESS_LOG, 1).await[0];
-    let port = w._origin.addr.port();
+    let port = w.origin.addr.port();
     let up: Vec<(String, Option<&str>, Option<u64>)> = l["up"]
         .as_array()
         .unwrap()
@@ -172,7 +158,7 @@ async fn an_address_that_failed_is_not_tried_again_for_the_same_request() {
     let (code, _) = w.send(Proto::H1, "GET", "/__seq/twice/200").await;
     assert_eq!(code, 502);
     let l = &w.relay.access_lines(ACCESS_LOG, 1).await[0];
-    let port = w._origin.addr.port();
+    let port = w.origin.addr.port();
     let addrs: Vec<&str> = l["up"]
         .as_array()
         .unwrap()

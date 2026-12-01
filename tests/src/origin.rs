@@ -255,8 +255,8 @@ impl Origin {
                         .as_fd()
                         .try_clone_to_owned()
                         .map(|fd| TcpSocket::from_std_stream(fd.into()))
-                        .ok();
-                    let resettable = Arc::new(Mutex::new(resettable));
+                        .expect("duplicate the origin socket");
+                    let resettable = Arc::new(Mutex::new(Some(resettable)));
                     let service = service_fn(move |req| {
                         counter.fetch_add(1, Ordering::Relaxed);
                         let head = req.method() == hyper::Method::HEAD;
