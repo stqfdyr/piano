@@ -45,6 +45,71 @@ fn ip(last: u8) -> IpAddr {
     IpAddr::from([127, 0, 0, last])
 }
 
+/// A pooled connection the upstream resets before answering is retried on a new one,
+/// except for a request that is not idempotent: the upstream may have acted on it.
+#[tokio::test]
+async fn only_idempotent_requests_are_retried_after_a_pooled_connection_resets() {
+    let ca = Ca::new("piano e2e");
+    let origin = Origin::start(&ca.leaf(&[ORIGIN_HOST])).await;
+    let roots = [ca.cert_pem()];
+    let relay = Relay::start(&RelaySetup {
+        site_toml: "h2 = false",
+        ..RelaySetup::new(&ca.leaf(&[SITE_HOST]), &roots, origin.addr.port())
+    });
+    let w = World {
+        ca,
+        _origin: origin,
+        relay,
+    };
+    // The retry lands on a new connection, which the origin resets too.
+    for (i, (method, key, tries)) in [("GET", "get", 2), ("POST", "post", 1)]
+        .into_iter()
+        .enumerate()
+    {
+        // Leaves a connection in the pool for the next request.
+        assert_eq!(w.send(Proto::H1, "GET", "/__info").await.0, 200);
+        let (status, _) = w.send(Proto::H1, method, &format!("/__drop/{key}")).await;
+        assert_eq!(status, 502, "{method}");
+        assert_eq!(w._origin.dropped(key), tries, "{method}");
+        let l = &w.relay.access_lines(ACCESS_LOG, 2 * i + 2).await[2 * i + 1];
+        let reused: Vec<_> = l["up"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["reused"].clone())
+            .collect();
+        let want = if tries == 2 {
+            vec![true, false]
+        } else {
+            vec![true]
+        };
+        assert_eq!(reused, want, "{l}");
+        assert_eq!(l["end"], "upstream_closed", "{l}");
+    }
+}
+
+/// A certificate the relay does not trust fails the same way on every address of the
+/// host, so the next address is not tried.
+#[tokio::test]
+async fn an_untrusted_certificate_is_not_retried_on_another_address() {
+    let ca = Ca::new("piano e2e");
+    let origin = Origin::start(&ca.leaf(&[ORIGIN_HOST])).await;
+    // Nothing listens on 127.0.0.2.
+    let relay = Relay::start(&RelaySetup {
+        origin_ips: &[ip(1), ip(2)],
+        ..RelaySetup::new(&ca.leaf(&[SITE_HOST]), &[], origin.addr.port())
+    });
+    let w = World {
+        ca,
+        _origin: origin,
+        relay,
+    };
+    assert_eq!(w.send(Proto::H1, "GET", "/__info").await.0, 502);
+    let l = &w.relay.access_lines(ACCESS_LOG, 1).await[0];
+    assert_eq!(l["up"].as_array().unwrap().len(), 1, "{l}");
+    assert_eq!(w._origin.requests(), 0);
+}
+
 #[tokio::test]
 async fn upstream_error_statuses_are_passed_on_without_retrying() {
     let w = world(&[]).await;

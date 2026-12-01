@@ -185,6 +185,46 @@ async fn a_client_that_goes_away_is_logged_as_closed() {
     }
 }
 
+/// An upstream that breaks off its answer is named on the attempt that failed, and the
+/// request, already answering, is not repeated.
+#[tokio::test]
+async fn an_upstream_that_breaks_off_is_logged_on_its_attempt() {
+    let w = world(None, true).await;
+    for (i, proto) in [Proto::H1, Proto::H2].into_iter().enumerate() {
+        let key = format!("cut-{i}");
+        let res = get(
+            &w,
+            proto,
+            &format!("/__file/{key}?len=1000000&plan=c500000"),
+        )
+        .await;
+        assert_eq!(res.status(), 200, "{proto:?}");
+        assert!(res.bytes().await.is_err(), "{proto:?}");
+        let lines = w.relay.access_lines(ACCESS_LOG, i + 1).await;
+        let l = &lines[i];
+        assert_eq!(l["end"], "upstream_closed", "{l}");
+        assert_eq!(l["status"], 200, "{l}");
+        assert_eq!(l["up"].as_array().unwrap().len(), 1, "{l}");
+        assert_eq!(l["up"][0]["error"], "ReadError", "{l}");
+        assert!(l["err"].as_str().unwrap().contains("Peer:"), "{l}");
+        assert_eq!(w.origin.seen(&key).len(), 1, "{proto:?}: {l}");
+    }
+}
+
+/// A redirect the relay followed is not an error of the attempt that received it.
+#[tokio::test]
+async fn followed_redirects_are_not_attempt_errors() {
+    let w = world(None, true).await;
+    let res = get(&w, Proto::H2, "/__redirect?to=/__info").await;
+    assert_eq!(res.status(), 200);
+    let l = &w.relay.access_lines(ACCESS_LOG, 1).await[0];
+    assert_eq!(l["end"], "ok", "{l}");
+    let up = l["up"].as_array().unwrap();
+    assert_eq!(up.len(), 2, "{l}");
+    assert_eq!(up[0]["status"], 302, "{l}");
+    assert!(up[0]["error"].is_null() && up[1]["error"].is_null(), "{l}");
+}
+
 #[tokio::test]
 async fn local_answers_are_logged() {
     let ca = piano_e2e::pki::Ca::new("piano e2e");
