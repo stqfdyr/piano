@@ -286,6 +286,16 @@ fn is_json(resp: &ResponseHeader) -> bool {
     })
 }
 
+/// The client reset the stream or its connection broke, failed or timed out.
+fn client_left(e: &Error) -> bool {
+    use ErrorType::*;
+    *e.esource() == ErrorSource::Downstream
+        && matches!(
+            e.etype(),
+            H2Error | ConnectionClosed | ReadError | WriteError | ReadTimedout | WriteTimedout
+        )
+}
+
 /// How a request ended, as logged in `end`.
 fn end_reason(e: Option<&Error>) -> End {
     use ErrorType::*;
@@ -789,7 +799,7 @@ impl ProxyHttp for Relay {
             return e;
         }
         // A client that went away says nothing about the upstream.
-        let mut e = if *e.esource() == ErrorSource::Downstream {
+        let mut e = if client_left(&e) {
             e
         } else {
             if let Some(a) = ctx.attempts.last_mut().filter(|a| a.error.is_none()) {

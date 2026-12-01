@@ -72,7 +72,8 @@ pub(crate) struct MediaLog {
     pub starved: Duration,
     /// Time spent handing bytes to the client: a full player buffer or a slow link.
     pub blocked: Duration,
-    /// A redirect target from memory was used or handed to the client.
+    /// The response came from a remembered redirect target, or one was handed to the
+    /// client.
     pub memo: bool,
 }
 
@@ -175,7 +176,7 @@ pub(crate) async fn relay(relay: &Relay, session: &mut Session, ctx: &mut Ctx) -
         rid: ctx.rid,
         stop: relay.stop.watch(),
         client_left: false,
-        handed_from_memo: false,
+        from_memo: false,
         stopped: false,
         head_at: None,
         last_write: None,
@@ -212,7 +213,7 @@ pub(crate) async fn relay(relay: &Relay, session: &mut Session, ctx: &mut Ctx) -
             .saturating_duration_since(first_try),
         starved: engine.starved,
         blocked: engine.blocked,
-        memo: engine.handed_from_memo || spec.log().iter().any(|a| a.memo),
+        memo: engine.from_memo,
     });
     // Requests still running are dropped with the engine; their log entries so far
     // belong to this request.
@@ -299,8 +300,9 @@ impl Spec {
 }
 
 enum Msg {
-    /// The final response head of a request, and the host that sent it.
-    Head(Box<ResponseHeader>, String),
+    /// The final response head of a request, the host that sent it, and whether the
+    /// request went to a remembered redirect target.
+    Head(Box<ResponseHeader>, String, bool),
     /// A redirect for the client to the host named, which it reads from itself; whether
     /// the target came from memory.
     Handoff(Box<ResponseHeader>, String, bool),
@@ -374,8 +376,9 @@ struct Engine {
     rid: Id,
     /// The client went away; before the head, it gave up waiting.
     client_left: bool,
-    /// The redirect handed to the client came from memory.
-    handed_from_memo: bool,
+    /// The head sent to the client, or the redirect handed to it, came from a remembered
+    /// redirect target.
+    from_memo: bool,
     /// The process stopped the stream.
     stopped: bool,
     head_at: Option<Instant>,
@@ -506,11 +509,12 @@ impl Engine {
             return Ok(false);
         };
         match msg {
-            Msg::Head(resp, host) => {
+            Msg::Head(resp, host, remembered) => {
                 self.sources[i].host = Some(host.clone());
                 if self.head_sent {
                     self.accept(i, &resp, &host);
                 } else {
+                    self.from_memo = remembered;
                     self.send_head(session, ctx, resp, &host, true).await?;
                     self.serving = Some(id);
                     self.stream.set_upstream(&host);
@@ -529,9 +533,9 @@ impl Engine {
                     ));
                     return Ok(false);
                 }
+                self.from_memo = remembered;
                 self.send_head(session, ctx, resp, &host, false).await?;
                 ctx.handoff = Some(host);
-                self.handed_from_memo = remembered;
                 until_stop(&mut self.stop, finish(session)).await?;
                 Ok(true)
             }
@@ -823,6 +827,8 @@ async fn attempts(
     let mut connect_retries = 0u8;
     let mut last = None;
     let mut left = MAX_ATTEMPTS;
+    // The remembered target answered; the head may come from a redirect it gave.
+    let mut via_memo = false;
     let forget = |hop: &mut Option<Hop>, at_memo: &mut bool, retries: &mut u8, left: &mut usize| {
         if let (Some(k), Some(used)) = (&spec.memo, hop.as_ref()) {
             spec.reach.redirects.forget(k, used);
@@ -936,6 +942,7 @@ async fn attempts(
             );
             continue;
         }
+        via_memo |= at_memo;
         at_memo = false;
         let location = follow::is_redirect(status)
             .then(|| resp.headers.get(LOCATION))
@@ -979,7 +986,7 @@ async fn attempts(
         if hop.as_ref().is_some_and(|h| h.kind == TargetKind::Follow) {
             headers::drop_cookies(&mut resp);
         }
-        tx.send((id, Msg::Head(Box::new(resp), host)))
+        tx.send((id, Msg::Head(Box::new(resp), host, via_memo)))
             .await
             .map_err(|_| abandoned())?;
         loop {

@@ -672,18 +672,12 @@ impl HttpSession {
         let body_writer = match self.send_response.send_response(resp, end) {
             Ok(w) => w,
             Err(e) => {
-                return match super::closed_by_peer(|cx| self.send_response.poll_reset(cx)) {
-                    Some(reason) => Error::e_explain(
-                        ErrorType::WriteError,
-                        format!(
-                            "while writing h2 response to downstream: peer closed the stream, \
-                             reason: {reason}"
-                        ),
-                    ),
-                    None => Err(e).or_err(
-                        ErrorType::WriteError,
-                        "while writing h2 response to downstream",
-                    ),
+                const CONTEXT: &str = "while writing h2 response to downstream";
+                return match super::reset_reason(|cx| self.send_response.poll_reset(cx)) {
+                    Some(reason) => Err(e).or_err_with(ErrorType::WriteError, || {
+                        format!("{CONTEXT}: stream reset, reason: {reason}")
+                    }),
+                    None => Err(e).or_err(ErrorType::WriteError, CONTEXT),
                 };
             }
         };

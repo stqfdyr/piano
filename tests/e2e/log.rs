@@ -80,7 +80,7 @@ async fn a_client_that_gives_up_is_not_an_upstream_error() {
     let image = line("image");
     assert_eq!(image["end"], "client_closed", "{image}");
     let err = image["err"].as_str().unwrap();
-    assert!(err.contains("peer closed the stream"), "{image}");
+    assert!(err.contains("stream reset, reason"), "{image}");
 }
 
 #[tokio::test]
