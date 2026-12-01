@@ -38,13 +38,13 @@ pub use pingora_core::server::{
 };
 pub use reload::Reloader;
 
-/// Idle upstream connections kept per pool. pingora's proxy, the media engine and the
-/// image engine each have an HTTP/1.1 pool; their HTTP/2 pools hold about one connection
-/// per upstream address, since a connection carries many requests.
+/// Idle upstream connections kept per pool. pingora's proxy and the media engine each
+/// have an HTTP/1.1 pool; the proxy's HTTP/2 pool holds about one connection per
+/// upstream address, since a connection carries many requests.
 const UPSTREAM_POOL_SIZE: usize = 128;
 
 /// Upstream pools that can fill up: the HTTP/1.1 ones.
-const UPSTREAM_POOLS: u64 = 3;
+const UPSTREAM_POOLS: u64 = 2;
 
 /// All services share one runtime: one worker per CPU, no extra threads.
 const RUNTIME_GROUP: &str = "piano";
@@ -914,11 +914,11 @@ mod tests {
 
     #[test]
     fn open_files_cover_both_sides_of_every_allowed_connection() {
-        // 1024 connections on the default listener, an upstream connection each, three
+        // 1024 connections on the default listener, an upstream connection each, two
         // pools of 128 and the reserve.
-        assert_eq!(open_files_needed(&config("")), 1024 * 2 + 3 * 128 + 64);
+        assert_eq!(open_files_needed(&config("")), 1024 * 2 + 2 * 128 + 64);
         let two = config(r#"listen = ["192.0.2.1:443", "198.51.100.1:443"]"#);
-        assert_eq!(open_files_needed(&two), 2 * 1024 * 2 + 3 * 128 + 64);
+        assert_eq!(open_files_needed(&two), 2 * 1024 * 2 + 2 * 128 + 64);
     }
 
     #[test]

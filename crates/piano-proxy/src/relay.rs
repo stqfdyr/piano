@@ -42,8 +42,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-/// Marks the error that makes pingora run another attempt towards a redirect target.
+/// Marks the error that makes pingora run another attempt towards where `Ctx::hop` now
+/// points: a redirect target, or back where an image request started when the target
+/// remembered for it is gone.
 const FOLLOW: ErrorType = ErrorType::Custom("FollowRedirect");
+
+fn follow_error() -> Box<Error> {
+    let mut e = Error::new(FOLLOW);
+    e.set_retry(true);
+    e
+}
+
 /// One in this many GET requests of the `api` class is rewritten like server
 /// information, to notice when the upstream starts naming itself in responses that are
 /// otherwise passed on unchanged. Such a request fetches the uncompressed body, about ten
@@ -104,8 +113,11 @@ pub struct Ctx {
     rewrite: Option<Rewrite>,
     /// Addresses replaced in the response body, once a collected body was rewritten.
     rewritten: Option<usize>,
-    /// How the image engine answered: fetched, coalesced, missing or shed.
+    /// What the image engine made of the request: `fetched` (sent to the upstream),
+    /// `moved` (sent to a remembered redirect target), `missing` or `shed` (answered here).
     pub(crate) cache: Option<&'static str>,
+    /// The image request the engine let through, for what its answer says.
+    pub(crate) image: Option<image::Fetch>,
     /// What the media engine saw of the stream.
     pub(crate) media: Option<media::MediaLog>,
     /// The host a media redirect sent the client to, read from directly.
@@ -547,7 +559,7 @@ impl ProxyHttp for Relay {
             return Ok(true);
         }
         if ctx.class == RouteClass::Image && image::takes(session) {
-            return image::serve(self, session, ctx).await;
+            return image::admit(self, session, ctx).await;
         }
         Ok(false)
     }
@@ -556,7 +568,8 @@ impl ProxyHttp for Relay {
         let host = ctx.target_host()?.to_owned();
         let site = ctx.site()?;
         let (mut peer, addrs, addr) = self.reach.peer(site, ctx.hop.as_ref()).await?;
-        if image::at_origin(site, ctx.hop.as_ref()) {
+        // An image request was counted when the engine admitted it.
+        if ctx.image.is_none() && image::at_origin(site, ctx.hop.as_ref()) {
             self.images.budget(site).charge(Instant::now());
         }
         if ctx.class.may_idle() {
@@ -643,6 +656,9 @@ impl ProxyHttp for Relay {
             image::note_upstream(&self.images.budget(site), upstream_response);
         }
         if !follow::is_redirect(status) {
+            if self.images.answered(ctx, status)? {
+                return Err(follow_error());
+            }
             return Ok(());
         }
         let Some(location) = upstream_response.headers.get(LOCATION) else {
@@ -672,11 +688,10 @@ impl ProxyHttp for Relay {
             ctx.handoff = Some(hop.target.host);
             return Ok(());
         }
+        self.images.redirected(ctx, upstream_response, &hop);
         ctx.hop = Some(hop);
         ctx.hops += 1;
-        let mut e = Error::new(FOLLOW);
-        e.set_retry(true);
-        Err(e)
+        Err(follow_error())
     }
 
     async fn response_filter(

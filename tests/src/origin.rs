@@ -234,6 +234,9 @@ impl Origin {
                 let Ok((tcp, _)) = listener.accept().await else {
                     return;
                 };
+                // As CDNs do: with Nagle, a response written in pieces waits for the
+                // relay's delayed ACK, tens of milliseconds that no upstream adds.
+                let _ = tcp.set_nodelay(true);
                 let acceptor = acceptor.clone();
                 let counter = Arc::clone(&counter);
                 let conn_counter = Arc::clone(&conn_counter);
