@@ -480,6 +480,8 @@ mod tests {
             ("javascript:alert(1)", "javascript:"),
             ("https:a.example.net/p?sign=x", "https:"),
             ("/relative/path?sign=x", ""),
+            // Not a scheme: everything before the colon could be a signature.
+            ("sign=s3cret:x", ""),
             ("https:admin:hunter2@cdn.example.net//x?sign=s", ""),
             ("admin:hunter2@cdn.example.net//x", ""),
             ("https://user:p/ss@cdn.example.net/f?sign=x", "https://"),
