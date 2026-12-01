@@ -38,7 +38,6 @@ impl Handler for Commands {
             "status" => Some(to_value(&self.0.status())),
             "reload" => Some(to_value(&self.0.reload().await)),
             "cache" => Some(to_value(&self.0.cache())),
-            "live" => Some(to_value(&self.0.live_view())),
             "cache purge" => Some(to_value(&self.0.purge())),
             "upgrade" => Some(to_value(&self.0.upgrade(None).await)),
             "stop" => Some(to_value(&self.0.live().request_stop())),

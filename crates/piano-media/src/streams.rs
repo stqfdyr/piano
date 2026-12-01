@@ -1,4 +1,4 @@
-//! The table of media streams being relayed, for live views.
+//! The table of media streams being relayed, for `piano status`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};

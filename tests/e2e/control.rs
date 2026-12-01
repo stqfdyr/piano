@@ -1,6 +1,6 @@
 //! The control socket: status and reload.
 
-use piano_ctl::proto::{Live, ReloadReply, Status};
+use piano_ctl::proto::{ReloadReply, Status};
 use piano_e2e::client::{Proto, client};
 use piano_e2e::origin::Origin;
 use piano_e2e::pki::Ca;
@@ -187,7 +187,7 @@ async fn the_socket_is_removed_when_the_daemon_stops() {
 }
 
 #[tokio::test]
-async fn live_lists_a_stalled_stream_and_times_first_bytes() {
+async fn status_lists_a_stalled_stream_and_times_first_bytes() {
     let w = world().await;
     let url = format!(
         "https://{SITE_HOST}:{}/videos/live/stream.mkv?len=300000&plan=b4000,b4000,-&filler={}",
@@ -209,7 +209,7 @@ async fn live_lists_a_stalled_stream_and_times_first_bytes() {
     // the second starts after 3 s without bytes.
     let deadline = Instant::now() + Duration::from_secs(10);
     let stream = loop {
-        let l: Live = ask(w.relay.control_socket(), "live").await;
+        let l: Status = ask(w.relay.control_socket(), "status").await;
         if let Some(s) = l.streams.first()
             && s.hedges == 1
         {
@@ -231,8 +231,9 @@ async fn live_lists_a_stalled_stream_and_times_first_bytes() {
     assert!(!stream.client_holds);
     assert_eq!(stream.upstream.as_deref(), Some(ORIGIN_HOST));
     // The stream's first byte counts while it still runs.
-    let l: Live = ask(w.relay.control_socket(), "live").await;
-    assert_eq!(l.sites[0].ttfb["media"].iter().sum::<u64>(), 1);
+    let l: Status = ask(w.relay.control_socket(), "status").await;
+    assert_eq!(l.streams.len(), 1);
+    assert_eq!(l.sites[0].ttfb["media"].count, 1);
     assert_eq!(play.await.unwrap(), 299_000);
     assert_eq!(get(&w.ca, &w.relay, "/__info").await, 200);
     let s = status_after(&w.relay, 2).await;
@@ -241,14 +242,7 @@ async fn live_lists_a_stalled_stream_and_times_first_bytes() {
     assert_eq!(site.ttfb["browse"].count, 1);
     assert_eq!(site.ttfb["image"].count, 0);
     assert!(site.ttfb["media"].p50_ms.is_some());
-    let l: Live = ask(w.relay.control_socket(), "live").await;
-    assert!(l.streams.is_empty());
-    assert_eq!(l.ttfb_bounds_ms.len() + 1, l.sites[0].ttfb["media"].len());
-    assert_eq!(l.sites[0].ttfb["media"].iter().sum::<u64>(), 1);
-    assert_eq!(
-        l.sites[0].total.bytes_sent,
-        s.sites[0].traffic.total.bytes_sent
-    );
+    assert!(s.streams.is_empty());
 }
 
 #[tokio::test]
@@ -270,7 +264,7 @@ async fn a_stream_whose_client_stops_reading_is_held_by_the_client() {
         // request; a client that holds the stream must not cause one.
         let deadline = Instant::now() + Duration::from_secs(20);
         let stream = loop {
-            let l: Live = ask(w.relay.control_socket(), "live").await;
+            let l: Status = ask(w.relay.control_socket(), "status").await;
             if let Some(s) = l.streams.first()
                 && s.idle_ms >= 4000
             {
