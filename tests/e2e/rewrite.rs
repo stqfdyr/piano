@@ -202,6 +202,8 @@ async fn oversized_bodies_pass_unchanged() {
             "{proto:?}"
         );
     }
+    let lines = w.relay.access_lines(ACCESS_LOG, 4).await;
+    assert!(lines.iter().all(|l| l["rewrite"].is_null()), "{lines:?}");
 }
 
 #[tokio::test]
@@ -316,7 +318,9 @@ async fn sampled_responses_other_than_json_pass_unchanged() {
         assert_eq!(r.text(), original, "request {i}");
         let sampled = if i == 100 { "identity" } else { "" };
         assert_eq!(r.header("x-seen-accept-encoding"), sampled, "request {i}");
+        // Not collected: the headers stay the upstream's.
+        assert_eq!(r.header("etag"), "\"v1\"", "request {i}");
     }
     let lines = w.relay.access_lines(ACCESS_LOG, 100).await;
-    assert!(lines.iter().all(|l| l["rewrite"].is_null()));
+    assert!(lines.iter().all(|l| l["rewrite"].is_null()), "{lines:?}");
 }
