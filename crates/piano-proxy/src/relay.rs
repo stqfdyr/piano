@@ -287,7 +287,7 @@ fn is_json(resp: &ResponseHeader) -> bool {
 }
 
 /// The client reset the stream or its connection broke, failed or timed out.
-fn client_left(e: &Error) -> bool {
+pub(crate) fn client_left(e: &Error) -> bool {
     use ErrorType::*;
     *e.esource() == ErrorSource::Downstream
         && matches!(

@@ -16,7 +16,7 @@
 use crate::follow::{self, Target, TargetKind};
 use crate::memo;
 use crate::reach::{self, AttemptLog, CONNECT_RETRIES, Hop, MAX_ATTEMPTS, Reach};
-use crate::relay::{Ctx, logged_path, logged_range};
+use crate::relay::{Ctx, client_left, logged_path, logged_range};
 use crate::{Relay, Site, Sites, TERMINATED, headers};
 use bytes::Bytes;
 use http::header::{
@@ -472,12 +472,15 @@ impl Engine {
                     ));
                 }
                 Event::Client(e) => {
-                    // A read error is the client closing; data is a protocol error.
-                    self.client_left = e.is_some();
-                    let e = e.unwrap_or_else(|| {
-                        Error::explain(ErrorType::ConnectionClosed, "client sent data mid-response")
-                    });
-                    return Err(e.into_down());
+                    // Bytes sent ahead of the response end it as a protocol error; only a
+                    // closed or broken connection is the client leaving.
+                    let e = e
+                        .unwrap_or_else(|| {
+                            Error::explain(ErrorType::ConnectError, "client sent data mid-response")
+                        })
+                        .into_down();
+                    self.client_left = client_left(&e);
+                    return Err(e);
                 }
                 Event::Stop => {
                     self.stopped = true;
@@ -843,7 +846,17 @@ async fn attempts(
         // A connection from an earlier attempt went to the pool, to a drain, or broke.
         held.conn = None;
         let host = reach::host_of(site, hop.as_ref()).to_owned();
-        let (mut peer, addrs, addr) = spec.reach.peer(site, hop.as_ref()).await?;
+        let (mut peer, addrs, addr) = match spec.reach.peer(site, hop.as_ref()).await {
+            Ok(p) => p,
+            // A remembered target that no longer resolves, or resolves to an address the
+            // relay refuses, is forgotten like one that cannot be connected to.
+            Err(e) if at_memo => {
+                forget(&mut hop, &mut at_memo, &mut connect_retries, &mut left);
+                last = Some(e);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         peer.options.read_timeout = Some(spec.stall);
         let entry = spec.push(AttemptLog::new(id, host.clone(), addr));
         if at_memo {
