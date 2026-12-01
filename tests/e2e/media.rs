@@ -558,8 +558,16 @@ async fn a_client_that_sends_data_early_has_not_given_up() {
     io.write_all(req.as_bytes()).await.unwrap();
     io.flush().await.unwrap();
     // Sent with the first, the next request would be read as a pipelined prefix; sent
-    // later, it reaches the relay while the stream waits for its head.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // once the upstream has the first, it reaches the relay while the stream waits for
+    // its head.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while origin.seen("early").is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the upstream never got the request"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let next = format!("GET /next HTTP/1.1\r\nhost: {SITE_HOST}\r\n\r\n");
     io.write_all(next.as_bytes()).await.unwrap();
     io.flush().await.unwrap();
