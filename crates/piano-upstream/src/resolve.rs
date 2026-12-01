@@ -254,13 +254,13 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
     let bits = u128::from(ip);
     let in_net =
         |net: u128, prefix: u32| bits & u128::MAX.checked_shl(128 - prefix).unwrap_or(0) == net;
-    // Global unicast is 2000::/3, which leaves out NAT64 (64:ff9b::/96). Within it,
-    // exclude documentation, SRv6 segment identifiers, the IETF protocol block (Teredo,
-    // benchmarking, ORCHID) and 6to4; Teredo and 6to4 can embed private IPv4 addresses.
+    // Global unicast is 2000::/3, which leaves out NAT64 (64:ff9b::/96) and SRv6 segment
+    // identifiers (5f00::/16). Within it, exclude documentation, the IETF protocol block
+    // (Teredo, benchmarking, ORCHID) and 6to4; Teredo and 6to4 can embed private IPv4
+    // addresses.
     in_net(0x2000 << 112, 3)
         && !in_net(0x2001_0db8 << 96, 32)
         && !in_net(0x3fff << 112, 20)
-        && !in_net(0x5f00 << 112, 16)
         && !in_net(0x2001 << 112, 23)
         && !in_net(0x2002 << 112, 16)
 }
