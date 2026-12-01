@@ -329,6 +329,20 @@ async fn a_remembered_target_that_is_gone_is_forgotten() {
 }
 
 #[tokio::test]
+async fn a_remembered_target_that_is_gone_during_a_pause_is_not_asked_for_again() {
+    let w = world().await;
+    let path = "/Items/p9/Images/Primary?moved=1&codes=200,404&delay_ms=300";
+    assert_eq!(w.get(path).await.status, 200);
+    // While the target takes its time to answer 404, the upstream asks for a pause.
+    let (gone, limited) = tokio::join!(w.get(path), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        w.get("/Items/l9/Images/Primary?codes=429&retry=30").await
+    });
+    assert_eq!((gone.status, limited.status), (404, 429));
+    assert_eq!(w.origin.hits("/Items/p9/Images/Primary"), 1);
+}
+
+#[tokio::test]
 async fn temporary_redirects_are_not_remembered() {
     let w = world().await;
     for _ in 0..2 {

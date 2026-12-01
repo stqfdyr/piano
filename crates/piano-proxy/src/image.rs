@@ -267,9 +267,10 @@ impl Images {
     }
 
     /// Notes the final status of the image request in `ctx`. A 404 from a remembered
-    /// target means the image moved on: the memory is dropped, `ctx` points back where
-    /// the request started, with no redirects followed yet, and `true` asks the relay for
-    /// another attempt. Any other 404 is remembered.
+    /// target means the image moved on: the memory is dropped and, when the budget allows
+    /// a request now, `ctx` points back where the request started and `true` asks the
+    /// relay for another attempt; otherwise the 404 goes to the client, which asks again
+    /// later. Any other 404 is remembered.
     pub(crate) fn answered(&self, ctx: &mut Ctx, status: u16) -> Result<bool> {
         if status != 404 {
             return Ok(false);
@@ -283,14 +284,23 @@ impl Images {
         }
         self.forget_moved(&f.key);
         f.at_memo = false;
-        ctx.hop = f.start.clone();
-        ctx.hops = 0;
-        ctx.cache = Some("fetched");
-        // Charged without waiting: the request is already under way.
+        let start = f.start.clone();
         let site = ctx.site()?;
-        if at_origin(site, ctx.hop.as_ref()) {
-            self.budget(site).charge(Instant::now());
+        // No waiting here: the client is already waiting for this answer.
+        let allowed = if at_origin(site, start.as_ref()) {
+            self.budget(site).admit(Instant::now()) == Wait::Go
+        } else {
+            self.budget(site).paused_for(Instant::now()).is_none()
+        };
+        if !allowed {
+            return Ok(false);
         }
+        self.counters.moved.fetch_sub(1, Ordering::Relaxed);
+        self.counters.fetched.fetch_add(1, Ordering::Relaxed);
+        // Redirects followed so far still count, so the attempts stay within the
+        // relay's limit.
+        ctx.hop = start;
+        ctx.cache = Some("fetched");
         Ok(true)
     }
 }
@@ -326,7 +336,9 @@ pub(crate) async fn admit(relay: &Relay, session: &mut Session, ctx: &mut Ctx) -
     }
     let budget = images.budget(site);
     let target = images.moved(&key, now);
-    if let Err(after) = wait(&budget, target.is_some()).await {
+    // Only requests to the upstream server itself spend its budget; see `wait`.
+    let free = target.is_some() || !at_origin(site, ctx.hop.as_ref());
+    if let Err(after) = wait(&budget, free).await {
         images.counters.shed.fetch_add(1, Ordering::Relaxed);
         ctx.cache = Some("shed");
         respond_status(session, ctx, 429, Some(after)).await?;
@@ -354,8 +366,9 @@ pub(crate) async fn admit(relay: &Relay, session: &mut Session, ctx: &mut Ctx) -
 }
 
 /// Waits until the budget lets an image request go, or says when to retry. A request
-/// to a remembered redirect target only waits out pauses: the target is served by a
-/// CDN and costs the upstream nothing.
+/// to a remembered redirect target or to a mounted host only waits out pauses: the
+/// target is served by a CDN, the mounted host is not the upstream server, and neither
+/// costs the upstream anything.
 async fn wait(budget: &Budget, free: bool) -> std::result::Result<(), Duration> {
     let deadline = Instant::now() + MAX_WAIT;
     let mut queued = None;
@@ -467,14 +480,14 @@ mod tests {
             MISSING_MEMORY / (64 + 5 + piano_cache::ENTRY)
         );
         let target = |i: usize| Target {
-            host: "img.example.net".into(),
+            host: "img.example.com".into(),
             port: 443,
             path: format!("/img/{i:04}").into_bytes(),
         };
         for i in 0..100_000 {
             images.remember_moved(&format!("{i:06}"), target(i % 10_000), now);
         }
-        let per = "img.example.net".len() + "/img/0000".len() + 96 + 6 + piano_cache::ENTRY;
+        let per = "img.example.com".len() + "/img/0000".len() + 96 + 6 + piano_cache::ENTRY;
         assert_eq!(images.stats().moved as usize, MOVED_MEMORY / per);
     }
 
@@ -483,7 +496,7 @@ mod tests {
         let images = Images::new();
         let now = Instant::now();
         let target = Target {
-            host: "img.example.net".into(),
+            host: "img.example.com".into(),
             port: 443,
             path: b"/img/1".to_vec(),
         };
