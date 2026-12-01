@@ -64,7 +64,7 @@ async fn refused_connection_moves_to_the_next_address() {
         let path = format!("/__seq/next-{i}/200");
         assert_eq!(w.send(Proto::H1, "GET", &path).await, (200, "1".into()));
     }
-    let l = &w.relay.access_lines(ACCESS_LOG, 1)[0];
+    let l = &w.relay.access_lines(ACCESS_LOG, 1).await[0];
     let port = w._origin.addr.port();
     let up: Vec<(String, Option<&str>, Option<u64>)> = l["up"]
         .as_array()
@@ -91,7 +91,7 @@ async fn connection_retries_are_bounded_and_the_working_address_is_kept() {
     // starts from 127.0.0.1 and so does every one after it.
     let (code, _) = w.send(Proto::H1, "GET", "/__seq/bounded-0/200").await;
     assert_eq!(code, 502);
-    let l = &w.relay.access_lines(ACCESS_LOG, 1)[0];
+    let l = &w.relay.access_lines(ACCESS_LOG, 1).await[0];
     assert_eq!(l["end"], "connect_failed", "{l}");
     assert_eq!(l["status"], 502, "{l}");
     assert_eq!(l["up"].as_array().unwrap().len(), 3, "{l}");
@@ -106,7 +106,7 @@ async fn an_address_that_failed_is_not_tried_again_for_the_same_request() {
     let w = world(&[ip(2), ip(3)]).await;
     let (code, _) = w.send(Proto::H1, "GET", "/__seq/twice/200").await;
     assert_eq!(code, 502);
-    let l = &w.relay.access_lines(ACCESS_LOG, 1)[0];
+    let l = &w.relay.access_lines(ACCESS_LOG, 1).await[0];
     let port = w._origin.addr.port();
     let addrs: Vec<&str> = l["up"]
         .as_array()
@@ -128,7 +128,7 @@ async fn image_fetches_move_to_the_next_address() {
         w.send(Proto::H1, "GET", "/Items/n1/Images/Primary").await,
         (200, "image n1".into())
     );
-    let l = &w.relay.access_lines(ACCESS_LOG, 1)[0];
+    let l = &w.relay.access_lines(ACCESS_LOG, 1).await[0];
     assert_eq!(l["cache"], "fetched");
     assert_eq!(l["up"].as_array().unwrap().len(), 3, "{l}");
 }
@@ -172,7 +172,7 @@ async fn a_media_stream_moves_to_the_next_address_a_bounded_number_of_times() {
         let (code, _) = w
             .send(Proto::H1, "GET", "/videos/next/stream.mkv?len=1000")
             .await;
-        let l = &w.relay.access_lines(ACCESS_LOG, 1)[0];
+        let l = &w.relay.access_lines(ACCESS_LOG, 1).await[0];
         let up = l["up"].as_array().unwrap();
         match want {
             Some(status) => {

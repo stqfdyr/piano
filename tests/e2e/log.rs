@@ -30,7 +30,7 @@ async fn lines_carry_the_fields_their_readers_use() {
     get(&w, Proto::H1, "/__info").await;
     let refused = get(&w, Proto::H1, "/__redirect?to=https://elsewhere.example/x").await;
     assert_eq!(refused.status(), 502);
-    let lines = w.relay.access_lines(ACCESS_LOG, 2);
+    let lines = w.relay.access_lines(ACCESS_LOG, 2).await;
     for l in &lines {
         for k in ["ts", "site", "method", "path", "client", "class", "end"] {
             assert!(l[k].is_string(), "{k}: {l}");
@@ -50,8 +50,7 @@ async fn lines_carry_the_fields_their_readers_use() {
 
 /// A client that gives up before the answer has left; the upstream it waited for is not
 /// blamed, and a stream the client reset says so rather than how writing to it failed.
-// The origin answers after the client left, while the test waits for the log lines.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_client_that_gives_up_is_not_an_upstream_error() {
     let w = world(None, true).await;
     let c = client(w.ca.cert_der(), SITE_HOST, w.relay.addr, Proto::H2);
@@ -66,7 +65,7 @@ async fn a_client_that_gives_up_is_not_an_upstream_error() {
                 .is_err()
         );
     }
-    let lines = w.relay.access_lines(ACCESS_LOG, 2);
+    let lines = w.relay.access_lines(ACCESS_LOG, 2).await;
     let line = |class: &str| {
         lines
             .iter()
@@ -102,7 +101,7 @@ async fn each_request_is_one_line_without_credentials() {
             assert_eq!(res.text().await.unwrap(), INFO_PUBLIC);
         }
         n += 2;
-        let lines = w.relay.access_lines(ACCESS_LOG, n);
+        let lines = w.relay.access_lines(ACCESS_LOG, n).await;
         let (a, b) = (&lines[n - 2], &lines[n - 1]);
         for l in [a, b] {
             assert!(is_id(&l["rid"]) && is_id(&l["cid"]), "{l}");
@@ -162,7 +161,7 @@ async fn range_and_upstream_ray_are_recorded() {
         .unwrap();
     assert_eq!(res.bytes().await.unwrap().len(), 10);
     get(&w, Proto::H2, "/__cdn").await;
-    let lines = w.relay.access_lines(ACCESS_LOG, 2);
+    let lines = w.relay.access_lines(ACCESS_LOG, 2).await;
     let l = &lines[0];
     assert_eq!(l["range"], "bytes=10-19", "{l}");
     assert_eq!(l["status"], 206, "{l}");
@@ -170,15 +169,14 @@ async fn range_and_upstream_ray_are_recorded() {
     assert_eq!(lines[1]["cf_ray"], "0123456789abcdef-LAX", "{}", lines[1]);
 }
 
-// The client's connection tasks must keep running while the test thread waits for the log.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_client_that_goes_away_is_logged_as_closed() {
     let w = world(None, true).await;
     for (i, proto) in [Proto::H1, Proto::H2].into_iter().enumerate() {
         let mut res = get(&w, proto, "/__bytes/268435456").await;
         assert!(res.chunk().await.unwrap().is_some());
         drop(res);
-        let lines = w.relay.access_lines(ACCESS_LOG, i + 1);
+        let lines = w.relay.access_lines(ACCESS_LOG, i + 1).await;
         let l = &lines[i];
         assert_eq!(l["end"], "client_closed", "{proto:?}: {l}");
         assert_eq!(l["status"], 200, "{l}");
@@ -211,7 +209,7 @@ async fn local_answers_are_logged() {
     let (head, _) = read_response(&mut io).await;
     assert!(head.starts_with("HTTP/1.1 421"), "{head}");
 
-    let lines = relay.access_lines(ACCESS_LOG, 3);
+    let lines = relay.access_lines(ACCESS_LOG, 3).await;
     for (l, status) in lines.iter().zip([404, 200, 421]) {
         assert_eq!(l["status"], status, "{l}");
         assert_eq!(l["class"], "local", "{l}");
@@ -235,12 +233,15 @@ async fn logrotate_reopen_and_reload_move_the_file() {
     let hit = |n: u32| c.get(format!("{base}/__info?n={n}")).send();
 
     hit(1).await.unwrap();
-    relay.access_lines(ACCESS_LOG, 1);
+    relay.access_lines(ACCESS_LOG, 1).await;
     std::fs::rename(relay.log_path(ACCESS_LOG), relay.log_path("rotated.log")).unwrap();
     relay.reopen_access_log();
     hit(2).await.unwrap();
-    assert_eq!(relay.access_lines(ACCESS_LOG, 1)[0]["path"], "/__info?n=2");
-    assert_eq!(relay.access_lines("rotated.log", 1).len(), 1);
+    assert_eq!(
+        relay.access_lines(ACCESS_LOG, 1).await[0]["path"],
+        "/__info?n=2"
+    );
+    assert_eq!(relay.access_lines("rotated.log", 1).await.len(), 1);
 
     relay
         .reload(&RelaySetup {
@@ -249,8 +250,11 @@ async fn logrotate_reopen_and_reload_move_the_file() {
         })
         .unwrap();
     hit(3).await.unwrap();
-    assert_eq!(relay.access_lines("moved.log", 1)[0]["path"], "/__info?n=3");
-    assert_eq!(relay.access_lines(ACCESS_LOG, 1).len(), 1);
+    assert_eq!(
+        relay.access_lines("moved.log", 1).await[0]["path"],
+        "/__info?n=3"
+    );
+    assert_eq!(relay.access_lines(ACCESS_LOG, 1).await.len(), 1);
 
     relay
         .reload(&RelaySetup {
@@ -260,5 +264,5 @@ async fn logrotate_reopen_and_reload_move_the_file() {
         .unwrap();
     hit(4).await.unwrap();
     hit(5).await.unwrap();
-    assert_eq!(relay.access_lines("moved.log", 1).len(), 1);
+    assert_eq!(relay.access_lines("moved.log", 1).await.len(), 1);
 }

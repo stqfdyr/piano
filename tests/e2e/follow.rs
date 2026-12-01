@@ -185,7 +185,7 @@ async fn a_location_outside_a_redirect_is_not_followed() {
             .unwrap();
         assert_eq!(res.status(), status);
     }
-    for l in w.relay.access_lines(ACCESS_LOG, 2) {
+    for l in w.relay.access_lines(ACCESS_LOG, 2).await {
         assert_eq!(l["up"].as_array().unwrap().len(), 1, "{l}");
     }
 }
@@ -257,7 +257,7 @@ async fn access_log_shows_each_hop_and_why_a_redirect_was_refused() {
     ] {
         assert_eq!(text(w.get(Proto::H1, &redirect(&to, 302))).await.0, 502);
     }
-    let lines = w.relay.access_lines(ACCESS_LOG, 4);
+    let lines = w.relay.access_lines(ACCESS_LOG, 4).await;
 
     let l = &lines[0];
     assert_eq!(l["end"], "ok", "{l}");

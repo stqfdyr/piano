@@ -308,9 +308,10 @@ impl Relay {
     }
 
     /// The lines of access log file `name` once it has at least `n`: requests are logged
-    /// just after their response ends, so a client may get there first.
-    pub fn access_lines(&self, name: &str, n: usize) -> Vec<serde_json::Value> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+    /// just after their response ends, so a client may get there first. Waits without
+    /// blocking the test's runtime, where the fake origin and the client's connections run.
+    pub async fn access_lines(&self, name: &str, n: usize) -> Vec<serde_json::Value> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
             self.live.flush_access_log();
             let text = std::fs::read_to_string(self.log_path(name)).unwrap_or_default();
@@ -322,11 +323,11 @@ impl Relay {
                 return lines;
             }
             assert!(
-                Instant::now() < deadline,
+                tokio::time::Instant::now() < deadline,
                 "{name} has {} lines, expected {n}:\n{text}",
                 lines.len()
             );
-            std::thread::sleep(Duration::from_millis(20));
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 

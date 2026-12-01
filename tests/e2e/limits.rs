@@ -152,7 +152,7 @@ async fn mounted_prefix_goes_to_its_host_without_the_prefix() {
         // A host of the upstream service gets the client's credentials.
         assert!(body.lines().any(|l| l == "x-emby-token: t"), "{body}");
     }
-    let l = &w.relay.access_lines(ACCESS_LOG, 2)[0];
+    let l = &w.relay.access_lines(ACCESS_LOG, 2).await[0];
     assert_eq!(l["up"][0]["host"], VOD, "{l}");
 }
 

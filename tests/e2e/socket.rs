@@ -68,7 +68,7 @@ async fn upgrade_relays_bytes_both_ways() {
     echo(&mut io, &[7u8; 100_000]).await;
     drop(io);
     // Logged when the socket closes.
-    let l = &w.relay.access_lines(ACCESS_LOG, 1)[0];
+    let l = &w.relay.access_lines(ACCESS_LOG, 1).await[0];
     assert_eq!(l["class"], "socket", "{l}");
     assert_eq!(l["status"], 101, "{l}");
     assert_eq!(

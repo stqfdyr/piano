@@ -96,7 +96,7 @@ async fn a_stalled_body_gets_a_second_request() {
             ["bytes=1000-", "bytes=1000-299999"]
         );
     }
-    let lines = w.relay.access_lines(ACCESS_LOG, 2);
+    let lines = w.relay.access_lines(ACCESS_LOG, 2).await;
     let up = lines[0]["up"].as_array().unwrap();
     let srcs: Vec<u64> = up.iter().map(|a| a["src"].as_u64().unwrap()).collect();
     assert_eq!(srcs, [0, 1]);
@@ -154,11 +154,11 @@ async fn a_resume_goes_to_the_remembered_target() {
     assert_eq!(w.origin.redirects("chain"), 1);
     assert_eq!(w.origin.seen("chain").len(), 2);
     assert_eq!(
-        attempts(&w.relay.access_lines(ACCESS_LOG, 1)[0]),
+        attempts(&w.relay.access_lines(ACCESS_LOG, 1).await[0]),
         [(0, 302, false), (0, 206, false), (1, 206, true)]
     );
     // Only the resume went to memory; the head came from the walk.
-    assert_eq!(w.relay.access_lines(ACCESS_LOG, 1)[0]["memo"], false);
+    assert_eq!(w.relay.access_lines(ACCESS_LOG, 1).await[0]["memo"], false);
 }
 
 /// `(src, status, memo)` of each upstream attempt in an access log line.
@@ -191,7 +191,7 @@ async fn a_remembered_target_that_fails_is_asked_for_again() {
             assert_eq!(got.body.unwrap().len() as u64, LEN);
         }
         assert_eq!(w.origin.redirects(&key), 2);
-        let lines = w.relay.access_lines(ACCESS_LOG, 2 * (i + 1));
+        let lines = w.relay.access_lines(ACCESS_LOG, 2 * (i + 1)).await;
         let last = lines.last().unwrap();
         assert_eq!(
             attempts(last),
@@ -216,6 +216,7 @@ async fn an_answer_about_the_request_keeps_the_target() {
     let memo: Vec<_> = w
         .relay
         .access_lines(ACCESS_LOG, 3)
+        .await
         .iter()
         .map(|l| l["memo"].as_bool())
         .collect();
@@ -345,7 +346,7 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
         origin.seen("ho").is_empty(),
         "the relay never reads the file"
     );
-    let lines = relay.access_lines(ACCESS_LOG, 3);
+    let lines = relay.access_lines(ACCESS_LOG, 3).await;
     let handoffs: Vec<_> = lines.iter().map(|l| l["handoff"].as_str()).collect();
     assert_eq!(handoffs, [Some(STREAM_HOST); 3]);
     let up: Vec<usize> = lines
@@ -366,7 +367,7 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
     ));
     let res = c.get(other).send().await.unwrap();
     assert_eq!(res.status(), 200);
-    assert!(relay.access_lines(ACCESS_LOG, 4)[3]["handoff"].is_null());
+    assert!(relay.access_lines(ACCESS_LOG, 4).await[3]["handoff"].is_null());
 
     // Without the list the relay follows again, at once.
     relay
@@ -395,7 +396,7 @@ async fn a_changed_file_is_not_spliced_together() {
     assert!(got.body.is_err(), "the body must break off");
     // The representation changed: no further request can continue the body.
     assert_eq!(w.origin.seen("changed").len(), 2);
-    let lines = w.relay.access_lines(ACCESS_LOG, 1);
+    let lines = w.relay.access_lines(ACCESS_LOG, 1).await;
     assert_eq!(lines[0]["end"], "upstream_error");
     assert!(lines[0]["bytes_out"].as_u64().unwrap() <= 100_000);
 }
@@ -503,7 +504,7 @@ async fn a_player_that_gives_up_before_the_head_asks_again() {
         .unwrap();
     assert_eq!(res.status(), 206);
     assert_eq!(res.bytes().await.unwrap().len() as u64, LEN - 1000);
-    let lines = relay.access_lines(ACCESS_LOG, 3);
+    let lines = relay.access_lines(ACCESS_LOG, 3).await;
     let attempts: Vec<_> = lines.iter().map(|l| l["attempt"].as_u64()).collect();
     assert_eq!(attempts, [Some(1), Some(2), Some(3)], "{lines:?}");
     for l in &lines[..2] {
@@ -533,7 +534,7 @@ async fn a_player_that_gives_up_before_the_head_asks_again() {
         .await
         .unwrap();
     res.bytes().await.unwrap();
-    let last = &relay.access_lines(ACCESS_LOG, 4)[3];
+    let last = &relay.access_lines(ACCESS_LOG, 4).await[3];
     assert_eq!(last["attempt"], 1, "{last}");
 }
 
@@ -561,7 +562,7 @@ async fn a_try_the_upstream_failed_counts_towards_the_wait() {
         assert_eq!(res.status(), status);
         res.bytes().await.unwrap();
     }
-    let lines = relay.access_lines(ACCESS_LOG, 2);
+    let lines = relay.access_lines(ACCESS_LOG, 2).await;
     assert_eq!(lines[0]["end"], "upstream_timeout", "{}", lines[0]);
     assert_eq!(lines[1]["attempt"], 2, "{}", lines[1]);
 }
@@ -574,7 +575,7 @@ async fn a_pause_in_the_body_is_logged_as_starving_the_client() {
         let got = w.get(Proto::H1, &path, Some("bytes=0-")).await;
         assert_eq!(got.body.unwrap().len() as u64, LEN);
     }
-    let lines = w.relay.access_lines(ACCESS_LOG, 2);
+    let lines = w.relay.access_lines(ACCESS_LOG, 2).await;
     let starved = |l: &serde_json::Value| l["starved_ms"].as_u64().unwrap();
     assert_eq!(starved(&lines[0]), 0, "{}", lines[0]);
     // Two seconds without bytes, short of the hedge: one pause, one request.
@@ -620,7 +621,7 @@ async fn a_slow_host_gets_back_the_connection_a_seek_dropped() {
             .await
             .unwrap();
         assert_eq!(res.bytes().await.unwrap().len(), 1_000_000);
-        let line = &relay.access_lines(ACCESS_LOG, 2)[1];
+        let line = &relay.access_lines(ACCESS_LOG, 2).await[1];
         assert_eq!(line["up"][0]["reused"], kept, "{delay:?}: {line}");
         // The replacement took the dropped connection's place: no more connections either way.
         assert_eq!(origin.connections(), (2, 0), "{delay:?}");
@@ -650,7 +651,7 @@ async fn a_client_that_leaves_ends_its_stream() {
         task.abort();
         wait_streams(&relay, 0).await;
     }
-    let lines = relay.access_lines(ACCESS_LOG, 2);
+    let lines = relay.access_lines(ACCESS_LOG, 2).await;
     assert!(
         lines.iter().all(|l| l["end"] == "client_closed"),
         "{lines:?}"

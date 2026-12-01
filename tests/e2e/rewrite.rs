@@ -205,7 +205,7 @@ async fn head_requests_describe_what_get_would_send() {
         assert_eq!(r.header("content-length"), length, "{proto:?}");
         assert_eq!(r.header("etag"), "\"v1\"", "{proto:?}");
     }
-    let lines = w.relay.access_lines(ACCESS_LOG, 4);
+    let lines = w.relay.access_lines(ACCESS_LOG, 4).await;
     assert!(lines.iter().all(|l| l["end"] == "ok"), "{lines:?}");
 }
 
@@ -259,7 +259,7 @@ async fn one_in_a_hundred_api_responses_is_checked_and_rewritten() {
             assert_eq!(r.header("x-seen-accept-encoding"), "");
         }
     }
-    let lines = w.relay.access_lines(ACCESS_LOG, 100);
+    let lines = w.relay.access_lines(ACCESS_LOG, 100).await;
     let rewritten: Vec<_> = lines.iter().map(|l| l["rewrite"].as_u64()).collect();
     assert!(rewritten[..99].iter().all(Option::is_none));
     // LocalAddress, Url, Esc, Rel and Bare.
