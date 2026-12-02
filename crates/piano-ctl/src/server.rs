@@ -98,6 +98,16 @@ pub fn bind_unpublished(path: &Path) -> Result<Bound, BindError> {
     bind_at(path, true)
 }
 
+/// Where process `pid` binds the socket for `path` before it is in place: next to it,
+/// hidden. A process that dies before publishing leaves it to whoever started it.
+pub fn unpublished_path(path: &Path, pid: u32) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!(".{name}.{pid}"))
+}
+
 fn bind_at(path: &Path, replace_live: bool) -> Result<Bound, BindError> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         DirBuilder::new()
@@ -120,11 +130,7 @@ fn bind_at(path: &Path, replace_live: bool) -> Result<Bound, BindError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(io_err(path)(e)),
     }
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.{}", std::process::id()));
+    let tmp = unpublished_path(path, std::process::id());
     let _ = fs::remove_file(&tmp);
     let listener = UnixListener::bind(&tmp).map_err(io_err(&tmp))?;
     let placed = fs::set_permissions(&tmp, Permissions::from_mode(0o600)).and_then(|()| {

@@ -3,10 +3,9 @@
 //! Reads the file rather than asking the daemon: the file holds the whole history and
 //! stays readable when the daemon is down.
 
-use crate::render::{Color, local_time};
+use crate::render::{Color, local_time, printable, unsafe_char};
 use piano_proxy::route::RouteClass;
 use serde_json::Value;
-use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek, Write};
@@ -108,26 +107,6 @@ pub fn unknown_class(class: &str) -> Option<String> {
         "warning: --class {class:?} is none of {}",
         all.join(", ")
     ))
-}
-
-/// Characters a terminal acts on or that reorder the text around them; logged fields
-/// come from clients and upstreams.
-fn unsafe_char(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-}
-
-/// `s` with [`unsafe_char`]s replaced, for text output.
-fn printable(s: &str) -> Cow<'_, str> {
-    if s.contains(unsafe_char) {
-        Cow::Owned(
-            s.chars()
-                .map(|c| if unsafe_char(c) { '\u{fffd}' } else { c })
-                .collect(),
-        )
-    } else {
-        Cow::Borrowed(s)
-    }
 }
 
 /// A logged JSON line with [`unsafe_char`]s written as escapes: the same JSON value, as
