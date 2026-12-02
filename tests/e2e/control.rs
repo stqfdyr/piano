@@ -158,6 +158,8 @@ async fn reload_reports_success_failure_and_settings_that_need_a_restart() {
     let s: Status = ask(w.relay.control_socket(), "status").await;
     let codes: Vec<&str> = s.findings.iter().map(|f| f.code.as_str()).collect();
     assert_eq!(codes, ["restart_needed"]);
+    let hint = s.findings[0].hint.as_deref().unwrap_or_default();
+    assert!(hint.starts_with("piano upgrade"), "{hint}");
 
     // A roots file that no longer loads is reported, while the running TLS client keeps
     // the roots it started with.

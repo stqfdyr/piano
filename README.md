@@ -80,7 +80,9 @@ piano version
 Send `SIGHUP` to reload the configuration file: certificates, the allow list and sites
 are replaced together, or not at all if the new file has an error (the error is
 logged). Requests in progress finish with the configuration they started with.
-Changes to `server` settings and `upstream.extra_roots` need a restart.
+Settings read only at startup (`server`, `[limits]`, `control.socket`, `traffic.file`,
+`upstream.extra_roots`) are reported by the reload; `piano upgrade` applies them without
+cutting streams, except `control.socket`, which changes only with a restart.
 
 Exit codes: 0 success, 1 runtime error, 2 usage or configuration error, 3 `config
 check` passed with warnings.
