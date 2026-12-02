@@ -534,8 +534,10 @@ async fn a_player_that_gives_up_before_the_head_asks_again() {
         assert!(l["status"].is_null() && l["end"] == "client_closed", "{l}");
     }
     // The third try counts from the first.
+    // Two 0.8 s waits, less the first connection's handshake: the client's timer starts
+    // before it, the relay's after.
     let waited = lines[2]["waited_ms"].as_u64().unwrap();
-    assert!(waited >= 1600, "{}", lines[2]);
+    assert!(waited >= 1500, "{}", lines[2]);
     assert!(
         waited <= started.elapsed().as_millis() as u64,
         "{}",
