@@ -26,7 +26,7 @@ use piano_edge::tls::Conn;
 use piano_media::Streams;
 use piano_telemetry::json::JsonLine;
 use piano_telemetry::logger::utc_timestamp;
-use piano_telemetry::{AccessLog, End, Id, SiteCounters, redact};
+use piano_telemetry::{AccessLog, End, Id, SiteCounters, Ttfb, redact};
 use piano_upstream::{Addrs, Resolver};
 use pingora_core::connectors::ConnectorOptions;
 use pingora_core::modules::http::compression::ResponseCompression;
@@ -649,7 +649,9 @@ impl ProxyHttp for Relay {
             a.status = Some(status);
             a.proto = Some(proto_of(upstream_response.version));
         }
-        ctx.ttfb = ctx.start.map(|s| s.elapsed());
+        // Set only for the head that goes to the client: a followed redirect's head is
+        // no first byte when the next hop fails.
+        let ttfb = ctx.start.map(|s| s.elapsed());
         ctx.cf_ray = upstream_response.headers.get("cf-ray").cloned();
         let site = ctx.site()?;
         if image::at_origin(site, ctx.hop.as_ref()) {
@@ -659,9 +661,11 @@ impl ProxyHttp for Relay {
             if self.images.answered(ctx, status)? {
                 return Err(follow_error());
             }
+            ctx.ttfb = ttfb;
             return Ok(());
         }
         let Some(location) = upstream_response.headers.get(LOCATION) else {
+            ctx.ttfb = ttfb;
             return Ok(());
         };
         let hop = reach::redirect(
@@ -686,6 +690,7 @@ impl ProxyHttp for Relay {
             // A permanent redirect could be cached for a URL whose signature expires.
             upstream_response.set_status(302)?;
             ctx.handoff = Some(hop.target.host);
+            ctx.ttfb = ttfb;
             return Ok(());
         }
         self.images.redirected(ctx, upstream_response, &hop);
@@ -899,7 +904,14 @@ impl ProxyHttp for Relay {
         if !ctx.ttfb_counted
             && let (Some(t), Some(kind)) = (ctx.ttfb, ctx.class.ttfb(&session.req_header().method))
         {
-            counters.record_ttfb(kind, t);
+            if kind == Ttfb::Media {
+                counters.record_media_answered();
+            }
+            // A redirect handed to the client is not the media's first byte, as in the
+            // engine.
+            if ctx.handoff.is_none() {
+                counters.record_ttfb(kind, t);
+            }
         }
         if let Some(e) = e {
             let site = ctx.site_name().unwrap_or("-");

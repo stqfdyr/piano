@@ -312,6 +312,7 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
     let setup = RelaySetup {
         names: &[STREAM_HOST],
         site_toml: &handing,
+        control: true,
         ..RelaySetup::new(&leaf, &roots, port)
     };
     let relay = Relay::start(&setup);
@@ -360,6 +361,28 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
         [Some(false), Some(true), None],
         "HEAD is not a stream"
     );
+    // Two ranges are relayed, not taken by the engine, and handed off the same way.
+    let res = c
+        .get(&video)
+        .header("range", "bytes=0-1,4-5")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 302);
+    let line = &relay.access_lines(ACCESS_LOG, 4).await[3];
+    assert_eq!(line["handoff"], STREAM_HOST, "{line}");
+    // Whichever path gave it, a redirect handed to the client answers a GET but is not
+    // the media's first byte.
+    let socket = relay.control_socket();
+    let status = tokio::task::spawn_blocking(move || {
+        piano_ctl::call(&socket, "status", Duration::from_secs(5))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let site_status = &status["sites"][0];
+    assert_eq!(site_status["total"]["media_answered"], 3, "{status}");
+    assert_eq!(site_status["ttfb"]["media"]["count"], 0, "{status}");
 
     // Only media redirects go to the client.
     let other = site(&format!(
@@ -367,7 +390,7 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
     ));
     let res = c.get(other).send().await.unwrap();
     assert_eq!(res.status(), 200);
-    assert!(relay.access_lines(ACCESS_LOG, 4).await[3]["handoff"].is_null());
+    assert!(relay.access_lines(ACCESS_LOG, 5).await[4]["handoff"].is_null());
 
     // Without the list the relay follows again, at once.
     relay
@@ -384,7 +407,7 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
         .unwrap();
     assert_eq!(res.status(), 206);
     assert_eq!(res.bytes().await.unwrap().len(), 1000);
-    assert_eq!(origin.redirects("ho"), 3);
+    assert_eq!(origin.redirects("ho"), 4);
 }
 
 #[tokio::test]
@@ -526,6 +549,7 @@ async fn a_player_that_gives_up_before_the_head_asks_again() {
     .unwrap()
     .unwrap();
     assert_eq!(status["sites"][0]["total"]["media_gave_up"], 2, "{status}");
+    assert_eq!(status["sites"][0]["total"]["media_answered"], 1, "{status}");
     // Another range is another wait.
     let res = c
         .get(&url)

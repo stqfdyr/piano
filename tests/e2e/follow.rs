@@ -268,6 +268,7 @@ async fn access_log_shows_each_hop_and_why_a_redirect_was_refused() {
         .map(|a| (a["host"].as_str().unwrap(), a["status"].as_u64().unwrap()))
         .collect();
     assert_eq!(hops, [(ORIGIN_HOST, 302), (VOD, 200)], "{l}");
+    assert!(l["ttfb_ms"].is_u64(), "{l}");
 
     for (l, reason) in lines[1..]
         .iter()
@@ -277,6 +278,8 @@ async fn access_log_shows_each_hop_and_why_a_redirect_was_refused() {
         assert_eq!(l["status"], 502, "{l}");
         assert!(l["err"].as_str().unwrap().contains(reason), "{l}");
         assert_eq!(l["up"].as_array().unwrap().len(), 1, "{l}");
+        // The redirect's head never reached the client.
+        assert!(l["ttfb_ms"].is_null(), "{l}");
     }
     // The client's own path carries the Location percent-encoded, so the decoded forms
     // must appear nowhere: a refused Location shows its scheme and host only, since its

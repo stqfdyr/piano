@@ -114,12 +114,16 @@ impl SiteCounters {
         self.media_gave_up.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Counts the time from a request to the response head its client got.
+    /// Counts the time from a request to the response head the relay had for its client,
+    /// whether or not the client was still there to take it.
     pub fn record_ttfb(&self, kind: Ttfb, d: Duration) {
         self.ttfb[kind.index()].record(d);
-        if kind == Ttfb::Media {
-            self.media_answered.fetch_add(1, Ordering::Relaxed);
-        }
+    }
+
+    /// Counts a media GET that got a response head, a redirect handed to the client
+    /// included.
+    pub fn record_media_answered(&self) {
+        self.media_answered.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn ttfb(&self) -> TtfbBuckets {
@@ -162,8 +166,9 @@ pub struct Counts {
     /// longer to answer than the player waits. Not in the time-to-first-byte histogram,
     /// which only has requests that got a head.
     pub media_gave_up: u64,
-    /// Media requests that got a response head; with `media_gave_up`, the media
-    /// requests that ended or are under way.
+    /// Media GETs that got a response head, a redirect handed to the client included.
+    /// Neither this nor `media_gave_up` counts a GET that failed before its head, or
+    /// one the plain proxy relayed whose client left first.
     pub media_answered: u64,
 }
 
