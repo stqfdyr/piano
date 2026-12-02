@@ -157,7 +157,8 @@ service user (the running daemon's, else `--user`, default `piano`) can read the
 configuration, certificate and key and write the log, state and socket directories,
 who holds the listening ports, whether the configuration, certificate files or
 binary on disk changed after the daemon loaded them, and whether every upstream host
-(aliases, mounts and exact `follow` names included) completes a TLS handshake. The
+(aliases, mounts and exact `follow` and `handoff` names included) completes a TLS
+handshake. The
 binaries compared with the running one are the file now at the path the daemon
 started from, which `piano upgrade` runs, and the one running `piano doctor` when it
 is another file (or the daemon's path cannot be read). Access is judged by permission bits alone: ACLs, SELinux and AppArmor

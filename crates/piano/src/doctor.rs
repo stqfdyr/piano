@@ -588,9 +588,7 @@ fn upstream_hosts(config: &Config) -> Vec<(String, String, u16, bool)> {
             .chain(site.aliases.iter().cloned())
             .chain(site.mounts.values().cloned())
             .map(|h| (h, url.port, false));
-        let followed = site
-            .follow
-            .iter()
+        let followed = redirect_targets(site)
             .filter(|h| !h.starts_with("*."))
             .map(|h| (h.clone(), 443, true));
         for (host, port, public) in own.chain(followed) {
@@ -640,11 +638,20 @@ async fn upstreams(out: &mut Checks, config: &Config, resolver: &Resolver) {
     }
 }
 
-/// Wildcard follow names, which are not checked: the hosts they stand for are known only
-/// when a redirect names one.
+/// The names a site's redirects may lead to besides its own hosts: `follow`, and
+/// `handoff`, whose hosts clients fetch from and the relay follows for other requests.
+fn redirect_targets(site: &piano_config::Site) -> impl Iterator<Item = &String> {
+    site.follow.iter().chain(&site.handoff)
+}
+
+/// Wildcard `follow` and `handoff` names, which are not checked: the hosts they stand
+/// for are known only when a redirect names one.
 fn wildcards(out: &mut Checks, config: &Config) {
     for site in &config.sites {
-        for name in site.follow.iter().filter(|h| h.starts_with("*.")) {
+        let names: BTreeSet<&String> = redirect_targets(site)
+            .filter(|h| h.starts_with("*."))
+            .collect();
+        for name in names {
             out.push(
                 "upstreams",
                 Level::Skip,
@@ -892,6 +899,47 @@ mod tests {
         assert!(warnings(&list, Some("a"))[0].1.contains("cannot be read"));
         let list = [installed("/x", Ok("b"), true)];
         assert_eq!(warnings(&list, None)[0].0, Level::Skip);
+    }
+
+    #[test]
+    fn handoff_names_are_checked_as_follow_names() {
+        let config = piano_config::parse(
+            r#"[tls]
+cert = "/etc/piano/fullchain.pem"
+key = "/etc/piano/privkey.pem"
+
+[access]
+allow = ["192.0.2.7"]
+
+[[site]]
+host = "media.example.com"
+upstream = "https://origin.example.net:8920"
+follow = ["vod.example.net", "*.cdn.example.net"]
+handoff = ["files.example.org", "vod.example.net", "*.cdn.example.net", "*.files.example.org"]
+"#,
+        );
+        let Ok(config) = config else {
+            panic!("{config:?}")
+        };
+        let hosts: Vec<(String, u16, bool)> = upstream_hosts(&config)
+            .into_iter()
+            .map(|(_, h, p, public)| (h, p, public))
+            .collect();
+        assert_eq!(
+            hosts,
+            [
+                ("origin.example.net".into(), 8920, false),
+                ("vod.example.net".into(), 443, true),
+                ("files.example.org".into(), 443, true),
+            ]
+        );
+        let mut out = Checks::default();
+        wildcards(&mut out, &config);
+        let skipped: Vec<&str> = out.0.iter().map(|c| c.what.as_str()).collect();
+        assert_eq!(
+            skipped,
+            ["media: *.cdn.example.net", "media: *.files.example.org"]
+        );
     }
 
     #[test]
