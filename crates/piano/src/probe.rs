@@ -429,12 +429,17 @@ impl Probe<'_> {
         {
             Ok(a) => {
                 let (ok, mut note, found) = judge(&a);
-                // Upstreams that let in only the clients they know refuse piano's name.
-                if !ok && a.status == 403 && self.own_agent && elsewhere.is_none() {
+                // Upstreams, and the hosts they send players to, that let in only the
+                // clients they know refuse piano's name.
+                if !ok && a.status == 403 && self.own_agent {
                     if !note.is_empty() {
                         note.push_str(" · ");
                     }
-                    note.push_str("the upstream may refuse piano's User-Agent; try --ua");
+                    note.push_str(if elsewhere.is_none() {
+                        "the upstream may refuse piano's User-Agent; try --ua"
+                    } else {
+                        "the host may refuse piano's User-Agent; try --ua"
+                    });
                 }
                 let step = Step {
                     user_agent: ua.to_owned(),
@@ -799,11 +804,12 @@ impl Probe<'_> {
                 ("GET", &path, None, RANGE_BYTES as usize),
                 &range,
                 |a| {
-                    // The relay hands a stream off only to the site's `handoff` hosts.
+                    // The relay hands a stream off only with a 302, and only to the site's
+                    // `handoff` hosts.
                     let to = a
                         .location
                         .as_deref()
-                        .filter(|_| !direct && follow::is_redirect(a.status))
+                        .filter(|_| !direct && a.status == 302)
                         .and_then(|l| Some((l, StreamUrl::parse(l).ok()?)))
                         .filter(|(_, s)| handoff.hands_off(&s.host.to_ascii_lowercase()));
                     match to {
@@ -837,9 +843,10 @@ impl Probe<'_> {
                     "handoff",
                     ("GET", &path, None, RANGE_BYTES as usize),
                     &range,
+                    // Only the range itself shows the player can read the stream there.
                     |a| {
                         let (ok, note) = ranged(true, a);
-                        (ok, note, ())
+                        (ok && a.status == 206, note, ())
                     },
                 )
                 .await;
