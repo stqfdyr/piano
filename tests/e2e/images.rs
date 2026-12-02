@@ -404,11 +404,12 @@ async fn a_reload_forgets_what_the_previous_upstream_answered() {
         .unwrap();
     let got = w.get(moved).await;
     assert_eq!((got.status, got.body.as_str()), (200, "image z1"));
-    assert_eq!(w.get("/Items/z2/Images/Primary").await.status, 200);
+    assert_eq!(w.get(gone).await.status, 404);
     assert_eq!(w.origin.hits("/img/z1"), 2);
     assert_eq!(other.hits("/Items/z1/Images/Primary"), 1);
     assert_eq!(other.hits("/img/z1"), 1);
     assert_eq!(other.hits("/Items/z2/Images/Primary"), 1);
+    assert_eq!(w.cache_fields(6).await[4..], ["fetched", "fetched"]);
 }
 
 #[tokio::test]

@@ -129,8 +129,8 @@ pub struct Images {
 #[derive(Debug)]
 pub(crate) struct Fetch {
     key: String,
-    /// Sent to a remembered redirect target.
-    at_memo: bool,
+    /// The remembered redirect target it was sent to.
+    memo: Option<Target>,
     /// Where the request goes without the memory: a mounted host, or the site's
     /// upstream when `None`.
     start: Option<Hop>,
@@ -240,8 +240,13 @@ impl Images {
         );
     }
 
-    fn forget_moved(&self, key: &str) {
-        lock(&self.state).moved.remove(key);
+    /// Forgets `used` as the redirect target of `key`; a newer one another request stored
+    /// meanwhile stays.
+    fn forget_moved(&self, key: &str, used: &Target) {
+        let mut s = lock(&self.state);
+        if s.moved.get(key).is_some_and(|m| m.target == *used) {
+            s.moved.remove(key);
+        }
     }
 
     fn remember_missing(&self, key: &str, sites: &Arc<Sites>, now: Instant) {
@@ -263,7 +268,7 @@ impl Images {
             return;
         };
         let permanent = matches!(resp.status.as_u16(), 301 | 308);
-        if !f.at_memo
+        if f.memo.is_none()
             && ctx.hops == 0
             && permanent
             && !names_accept(resp.headers.get_all(VARY))
@@ -283,21 +288,20 @@ impl Images {
         let Some(f) = ctx.image.as_mut() else {
             return Ok(false);
         };
-        if f.at_memo && status >= 500 {
-            self.forget_moved(&f.key);
+        if let Some(used) = f.memo.as_ref().filter(|_| status >= 500) {
+            self.forget_moved(&f.key, used);
             return Ok(false);
         }
         if status != 404 {
             return Ok(false);
         }
-        if !f.at_memo {
+        let Some(used) = f.memo.take() else {
             if let Some(sites) = &ctx.sites {
                 self.remember_missing(&f.key, sites, Instant::now());
             }
             return Ok(false);
-        }
-        self.forget_moved(&f.key);
-        f.at_memo = false;
+        };
+        self.forget_moved(&f.key, &used);
         let start = f.start.clone();
         let site = ctx.site()?;
         // No waiting here: the client is already waiting for this answer.
@@ -318,11 +322,16 @@ impl Images {
         Ok(true)
     }
 
-    /// Notes that the image request in `ctx` failed on the upstream side without a
-    /// response: a remembered target that cannot be reached is forgotten.
+    /// Notes that the image request in `ctx` failed on the upstream side: a remembered
+    /// target that sent no response head, as when it cannot be reached, is forgotten. One
+    /// that broke off a response it had started is kept.
     pub(crate) fn failed(&self, ctx: &Ctx) {
-        if let Some(f) = ctx.image.as_ref().filter(|f| f.at_memo) {
-            self.forget_moved(&f.key);
+        let answered = ctx.attempts.last().is_some_and(|a| a.status.is_some());
+        if let Some(f) = &ctx.image
+            && let Some(used) = &f.memo
+            && !answered
+        {
+            self.forget_moved(&f.key, used);
         }
     }
 }
@@ -378,7 +387,7 @@ pub(crate) async fn admit(relay: &Relay, session: &mut Session, ctx: &mut Ctx) -
         return Ok(true);
     }
     let start = ctx.hop.clone();
-    let at_memo = target.is_some();
+    let memo = target.clone();
     if let Some(target) = target {
         images.counters.moved.fetch_add(1, Ordering::Relaxed);
         ctx.cache = Some("moved");
@@ -390,11 +399,7 @@ pub(crate) async fn admit(relay: &Relay, session: &mut Session, ctx: &mut Ctx) -
         images.counters.fetched.fetch_add(1, Ordering::Relaxed);
         ctx.cache = Some("fetched");
     }
-    ctx.image = Some(Fetch {
-        key,
-        at_memo,
-        start,
-    });
+    ctx.image = Some(Fetch { key, memo, start });
     Ok(false)
 }
 
