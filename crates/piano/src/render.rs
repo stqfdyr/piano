@@ -7,6 +7,7 @@ use piano_ctl::proto::{
 };
 use piano_telemetry::Kind;
 use piano_telemetry::metrics::End;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io::IsTerminal;
@@ -439,9 +440,9 @@ pub fn status(s: &Status, color: Color) -> String {
     o
 }
 
-/// Without body bytes this long a stream counts as stalled; the media engine asks the
-/// upstream a second time then.
-const STALL_MS: u64 = 3_000;
+/// Without body bytes this long a stream counts as stalled: when the media engine asks
+/// the upstream a second time.
+const STALL_MS: u64 = piano_proxy::HEDGE_AFTER.as_millis() as u64;
 /// A stall this long is an error.
 const LONG_STALL_MS: u64 = 15_000;
 
@@ -562,7 +563,7 @@ fn stream_state(s: &Stream) -> (String, Option<Level>) {
 }
 
 /// The item a media path is about: the id after `videos`, `audio` or `items`, else
-/// the last path segment.
+/// the last path segment, with [`unsafe_char`]s replaced: the path is the client's.
 fn item(path: &str) -> String {
     let path = path.split('?').next().unwrap_or(path);
     let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
@@ -571,10 +572,11 @@ fn item(path: &str) -> String {
             .iter()
             .any(|k| w[0].eq_ignore_ascii_case(k))
         {
-            return w[1].to_owned();
+            return printable(w[1]).into_owned();
         }
     }
-    segs.last().map_or_else(String::new, |s| (*s).to_owned())
+    segs.last()
+        .map_or_else(String::new, |s| printable(s).into_owned())
 }
 
 /// A client address with only its network part: `203.0.*.*`, `2001:db8:…`; --json has
@@ -593,7 +595,27 @@ fn mask(addr: &str) -> String {
     }
 }
 
-fn plural(n: usize) -> &'static str {
+/// Characters a terminal acts on or that reorder the text around them; text from
+/// clients and upstreams can carry them.
+pub fn unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// `s` with [`unsafe_char`]s replaced, for text output.
+pub fn printable(s: &str) -> Cow<'_, str> {
+    if s.contains(unsafe_char) {
+        Cow::Owned(
+            s.chars()
+                .map(|c| if unsafe_char(c) { '\u{fffd}' } else { c })
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
+pub fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
@@ -937,6 +959,8 @@ mod tests {
         assert_eq!(item("/emby/Videos/42/stream.mkv?api_key=x"), "42");
         assert_eq!(item("/Audio/7/universal"), "7");
         assert_eq!(item("/__cdn/play/abc.mp4"), "abc.mp4");
+        // The path is the client's: a C1 control would reach the terminal.
+        assert_eq!(item("/videos/k\u{9b}2J/stream.mkv"), "k\u{fffd}2J");
         assert_eq!(mask("203.0.113.9"), "203.0.*.*");
         assert_eq!(mask("2001:db8::1"), "2001:db8:…");
         assert_eq!(mask("bogus"), "bogus");

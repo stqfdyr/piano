@@ -44,7 +44,7 @@ use tokio::task::JoinHandle;
 /// 10–50 s, while a second request delivers within seconds of the first one's head; a
 /// redirected request normally has its first byte within 3 s, so a healthy stream
 /// rarely triggers this.
-const HEDGE_AFTER: Duration = Duration::from_secs(3);
+pub const HEDGE_AFTER: Duration = Duration::from_secs(3);
 
 /// Upstream requests in flight for one stream at most.
 const MAX_SOURCES: usize = 2;

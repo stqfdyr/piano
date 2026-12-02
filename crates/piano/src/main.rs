@@ -76,8 +76,8 @@ enum Command {
     Stop,
     /// Replace the running daemon by a new process without dropping streams: the new
     /// process takes over the listening sockets, the old one keeps its media streams
-    /// until they end (server.drain_timeout at most). Also applies settings that need a
-    /// restart.
+    /// until they end (server.drain_timeout at most). Also applies the settings a reload
+    /// cannot, except control.socket.
     Upgrade {
         /// The new binary; by default the file the daemon was started from (a symlink
         /// resolved at startup), which may have been replaced since.
@@ -812,7 +812,8 @@ fn config_check(path: &Path) -> ExitCode {
     for w in &warnings {
         eprintln!("warning: {w}");
     }
-    println!("{}: ok ({} sites)", path.display(), config.sites.len());
+    let n = config.sites.len();
+    println!("{}: ok ({n} site{})", path.display(), render::plural(n));
     if warnings.is_empty() {
         ExitCode::SUCCESS
     } else {

@@ -15,6 +15,7 @@ mod sites;
 mod stop;
 
 pub use image::{ImageStats, Images, Purged};
+pub use media::HEDGE_AFTER;
 pub use reach::MAX_ATTEMPTS;
 pub use relay::{Ctx, Relay};
 pub use sites::{Mounts, Policy, Site, SiteError, Sites};

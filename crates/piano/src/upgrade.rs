@@ -147,6 +147,12 @@ async fn try_upgrade(
         UnixListener::bind(&ready_path).map_err(|e| format!("{}: {e}", ready_path.display()))?;
     let result = hand_over(live, relaunch, &exe, &ready, reply).await;
     let _ = std::fs::remove_file(&ready_path);
+    // A new process that failed may have bound its control socket under a temporary name.
+    if result.is_err()
+        && let (Some(pid), Some(control)) = (reply.new_pid, live.control.as_deref())
+    {
+        let _ = std::fs::remove_file(piano_ctl::server::unpublished_path(control, pid));
+    }
     result
 }
 
