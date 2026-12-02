@@ -612,6 +612,9 @@ impl Live {
         self.set_cert_error(None);
         self.access.replace(acl);
         self.sites.store(Arc::new(sites));
+        // Image memories hold only under the table they were learned with; dropping them
+        // now frees them and keeps `piano cache stats` true.
+        self.images.purge();
         Ok(self.fixed.changed(&Fixed::of(config)))
     }
 

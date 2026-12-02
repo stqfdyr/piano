@@ -841,8 +841,11 @@ impl ProxyHttp for Relay {
 
     /// Each attempt's outcome is in the access log; the final error is logged by
     /// [`Self::logging`] with the request id and a level that follows its cause.
-    async fn fail_to_proxy(&self, session: &mut Session, e: &Error, _ctx: &mut Ctx) -> FailToProxy {
+    async fn fail_to_proxy(&self, session: &mut Session, e: &Error, ctx: &mut Ctx) -> FailToProxy {
         use ErrorType::*;
+        if e.esource() == &ErrorSource::Upstream {
+            self.images.failed(ctx);
+        }
         let code = match e.etype() {
             HTTPStatus(code) => *code,
             // Retryable at once: the next process is about to listen.
