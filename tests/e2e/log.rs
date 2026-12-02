@@ -81,8 +81,10 @@ async fn a_client_that_gives_up_is_not_an_upstream_error() {
     assert!(!api["err"].as_str().unwrap().contains("Peer:"), "{api}");
     let media = line("media");
     assert_eq!(media["end"], "client_closed", "{media}");
+    // "stream reset, reason: …" when the reset meets a write, "Client closed H2, reason:
+    // …" when it meets the engine's read: either way the reset's reason.
     let err = media["err"].as_str().unwrap();
-    assert!(err.contains("stream reset, reason"), "{media}");
+    assert!(err.contains(", reason: "), "{media}");
 }
 
 #[tokio::test]
