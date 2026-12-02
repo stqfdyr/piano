@@ -400,14 +400,7 @@ pub(crate) fn proto_of(version: http::Version) -> &'static str {
 
 /// The longest prefix of `s` within `max` bytes that ends on a char boundary.
 pub(crate) fn clip(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
+    &s[..s.floor_char_boundary(max)]
 }
 
 #[cfg(test)]
