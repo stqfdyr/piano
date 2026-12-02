@@ -703,9 +703,10 @@ async fn a_pause_in_the_body_is_logged_as_starving_the_client() {
     let lines = w.relay.access_lines(ACCESS_LOG, 2).await;
     let starved = |l: &serde_json::Value| l["starved_ms"].as_u64().unwrap();
     assert_eq!(starved(&lines[0]), 0, "{}", lines[0]);
-    // Two seconds without bytes, short of the hedge: one pause, one request.
+    // Two seconds without bytes, short of the hedge: one pause, one request. The bytes
+    // before the pause can still be on their way to a slow client when it starts.
     let s = starved(&lines[1]);
-    assert!((1800..3000).contains(&s), "{}", lines[1]);
+    assert!((1500..3000).contains(&s), "{}", lines[1]);
     assert_eq!(lines[1]["up"].as_array().unwrap().len(), 1, "{}", lines[1]);
     for l in &lines {
         assert_eq!(l["attempt"], 1, "{l}");
