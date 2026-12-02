@@ -380,3 +380,74 @@ async fn images_of_many_chunks_are_relayed_whole() {
     }
     assert_eq!(w.cache_fields(2).await, ["fetched", "fetched"]);
 }
+
+/// A reload may point the site at another upstream: nothing learned from the previous
+/// one is used afterwards.
+#[tokio::test]
+async fn a_reload_forgets_what_the_previous_upstream_answered() {
+    let w = world().await;
+    let moved = "/Items/z1/Images/Primary?moved=1";
+    let gone = "/Items/z2/Images/Primary?codes=404";
+    for _ in 0..2 {
+        assert_eq!(w.get(moved).await.status, 200);
+        assert_eq!(w.get(gone).await.status, 404);
+    }
+    assert_eq!(w.origin.hits("/Items/z2/Images/Primary"), 1);
+    let other = Origin::start(&w.ca.leaf(&[ORIGIN_HOST])).await;
+    let roots = [w.ca.cert_pem()];
+    w.relay
+        .reload(&RelaySetup::new(
+            &w.ca.leaf(&[SITE_HOST]),
+            &roots,
+            other.addr.port(),
+        ))
+        .unwrap();
+    let got = w.get(moved).await;
+    assert_eq!((got.status, got.body.as_str()), (200, "image z1"));
+    assert_eq!(w.get("/Items/z2/Images/Primary").await.status, 200);
+    assert_eq!(w.origin.hits("/img/z1"), 2);
+    assert_eq!(other.hits("/Items/z1/Images/Primary"), 1);
+    assert_eq!(other.hits("/img/z1"), 1);
+    assert_eq!(other.hits("/Items/z2/Images/Primary"), 1);
+}
+
+#[tokio::test]
+async fn a_remembered_target_that_fails_is_forgotten() {
+    let w = world().await;
+    let path = "/Items/e1/Images/Primary?moved=1&codes=200,200,500,200";
+    assert_eq!(w.get(path).await.status, 200);
+    assert_eq!(w.get(path).await.status, 200);
+    assert_eq!(w.get(path).await.status, 500);
+    // The upstream is asked where the image is again.
+    assert_eq!(w.get(path).await.status, 200);
+    assert_eq!(w.origin.hits("/Items/e1/Images/Primary"), 2);
+    assert_eq!(
+        w.cache_fields(4).await,
+        ["fetched", "moved", "moved", "fetched"]
+    );
+}
+
+#[tokio::test]
+async fn a_remembered_target_that_cannot_be_reached_is_forgotten() {
+    let World { ca, origin, relay } = world_with("", true).await;
+    let url = format!(
+        "https://{SITE_HOST}:{}/Items/u2/Images/Primary?moved=1",
+        relay.addr.port()
+    );
+    let get = || {
+        client(ca.cert_der(), SITE_HOST, relay.addr, Proto::H2)
+            .get(&url)
+            .send()
+    };
+    assert_eq!(get().await.unwrap().status(), 200);
+    drop(origin);
+    assert_eq!(get().await.unwrap().status(), 502);
+    let socket = relay.control_socket();
+    let s: CacheStats = tokio::task::spawn_blocking(move || {
+        serde_json::from_value(piano_ctl::call(&socket, "cache", Duration::from_secs(10)).unwrap())
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(s.redirects, 0);
+}

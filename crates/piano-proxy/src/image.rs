@@ -14,16 +14,16 @@
 use crate::follow::{Target, TargetKind};
 use crate::reach::Hop;
 use crate::relay::Ctx;
-use crate::{Relay, Site, headers};
+use crate::{Relay, Site, Sites, headers};
 use http::header::{CONTENT_LENGTH, RETRY_AFTER, VARY};
 use http::{HeaderValue, Method};
 use piano_cache::{Budget, BudgetState, Lru, Wait, Weigh, image_key};
-use pingora_error::Result;
+use pingora_error::{Error, ErrorType, Result};
 use pingora_http::ResponseHeader;
 use pingora_proxy::Session;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 /// How long a 404 for an image is remembered. Clients ask again for images an item
@@ -56,6 +56,8 @@ const MAX_PAUSE: Duration = Duration::from_secs(60);
 #[derive(Debug)]
 struct Missing {
     until: Instant,
+    /// The site table it was learned under; see [`learned_under`].
+    sites: Weak<Sites>,
 }
 
 impl Weigh for Missing {
@@ -68,6 +70,8 @@ impl Weigh for Missing {
 struct Moved {
     target: Target,
     until: Instant,
+    /// The site table it was learned under; see [`learned_under`].
+    sites: Weak<Sites>,
 }
 
 impl Weigh for Moved {
@@ -111,8 +115,9 @@ pub struct Purged {
     pub moved: u64,
 }
 
-/// Remembered redirects and misses and the request budget of each upstream. Shared by
-/// all requests and kept across reloads.
+/// Remembered redirects and misses and the request budget of each upstream, shared by
+/// all requests. The budgets are kept across reloads; what was remembered holds only
+/// under the site table it was learned with.
 #[derive(Debug)]
 pub struct Images {
     state: Mutex<State>,
@@ -201,35 +206,36 @@ impl Images {
         }
     }
 
-    /// Whether image `key` is remembered as missing.
-    fn is_missing(&self, key: &str, now: Instant) -> bool {
+    /// Whether image `key` is remembered as missing under `sites`.
+    fn is_missing(&self, key: &str, sites: &Arc<Sites>, now: Instant) -> bool {
         let mut s = lock(&self.state);
         let Some(m) = s.missing.get(key) else {
             return false;
         };
-        if m.until > now {
+        if m.until > now && learned_under(&m.sites, sites) {
             return true;
         }
         s.missing.remove(key);
         false
     }
 
-    fn moved(&self, key: &str, now: Instant) -> Option<Target> {
+    fn moved(&self, key: &str, sites: &Arc<Sites>, now: Instant) -> Option<Target> {
         let mut s = lock(&self.state);
         let m = s.moved.get(key)?;
-        if m.until > now {
+        if m.until > now && learned_under(&m.sites, sites) {
             return Some(m.target.clone());
         }
         s.moved.remove(key);
         None
     }
 
-    fn remember_moved(&self, key: &str, target: Target, now: Instant) {
+    fn remember_moved(&self, key: &str, target: Target, sites: &Arc<Sites>, now: Instant) {
         lock(&self.state).moved.insert(
             key.to_owned(),
             Moved {
                 target,
                 until: now + MOVED_TTL,
+                sites: Arc::downgrade(sites),
             },
         );
     }
@@ -238,11 +244,12 @@ impl Images {
         lock(&self.state).moved.remove(key);
     }
 
-    fn remember_missing(&self, key: &str, now: Instant) {
+    fn remember_missing(&self, key: &str, sites: &Arc<Sites>, now: Instant) {
         lock(&self.state).missing.insert(
             key.to_owned(),
             Missing {
                 until: now + MISSING_TTL,
+                sites: Arc::downgrade(sites),
             },
         );
     }
@@ -252,7 +259,7 @@ impl Images {
     /// service is remembered, unless it was chosen by `Accept` and would send other
     /// clients to another format.
     pub(crate) fn redirected(&self, ctx: &Ctx, resp: &ResponseHeader, next: &Hop) {
-        let Some(f) = &ctx.image else {
+        let (Some(f), Some(sites)) = (&ctx.image, &ctx.sites) else {
             return;
         };
         let permanent = matches!(resp.status.as_u16(), 301 | 308);
@@ -262,7 +269,7 @@ impl Images {
             && !names_accept(resp.headers.get_all(VARY))
             && next.kind == TargetKind::Upstream
         {
-            self.remember_moved(&f.key, next.target.clone(), Instant::now());
+            self.remember_moved(&f.key, next.target.clone(), sites, Instant::now());
         }
     }
 
@@ -270,16 +277,23 @@ impl Images {
     /// target means the image moved on: the memory is dropped and, when the budget allows
     /// a request now, `ctx` points back where the request started and `true` asks the
     /// relay for another attempt; otherwise the 404 goes to the client, which asks again
-    /// later. Any other 404 is remembered.
+    /// later. Any other 404 is remembered. A remembered target that fails with 5xx is
+    /// forgotten, so that the next request asks the upstream again.
     pub(crate) fn answered(&self, ctx: &mut Ctx, status: u16) -> Result<bool> {
-        if status != 404 {
-            return Ok(false);
-        }
         let Some(f) = ctx.image.as_mut() else {
             return Ok(false);
         };
+        if f.at_memo && status >= 500 {
+            self.forget_moved(&f.key);
+            return Ok(false);
+        }
+        if status != 404 {
+            return Ok(false);
+        }
         if !f.at_memo {
-            self.remember_missing(&f.key, Instant::now());
+            if let Some(sites) = &ctx.sites {
+                self.remember_missing(&f.key, sites, Instant::now());
+            }
             return Ok(false);
         }
         self.forget_moved(&f.key);
@@ -303,6 +317,21 @@ impl Images {
         ctx.cache = Some("fetched");
         Ok(true)
     }
+
+    /// Notes that the image request in `ctx` failed on the upstream side without a
+    /// response: a remembered target that cannot be reached is forgotten.
+    pub(crate) fn failed(&self, ctx: &Ctx) {
+        if let Some(f) = ctx.image.as_ref().filter(|f| f.at_memo) {
+            self.forget_moved(&f.key);
+        }
+    }
+}
+
+/// Whether a memory learned under `learned` applies under `sites`: a reload replaces
+/// the site table, and with it what the upstreams were, so nothing learned before holds.
+/// The weak reference keeps the old table's address from being reused.
+fn learned_under(learned: &Weak<Sites>, sites: &Arc<Sites>) -> bool {
+    std::ptr::eq(learned.as_ptr(), Arc::as_ptr(sites))
 }
 
 /// Whether `Vary` field lines name `Accept`.
@@ -328,14 +357,18 @@ pub(crate) async fn admit(relay: &Relay, session: &mut Session, ctx: &mut Ctx) -
     let site = ctx.site()?;
     let key = image_key(&site.name, session.req_header().raw_path());
     let now = Instant::now();
-    if images.is_missing(&key, now) {
+    let sites = ctx
+        .sites
+        .clone()
+        .ok_or_else(|| Error::explain(ErrorType::InternalError, "no sites"))?;
+    if images.is_missing(&key, &sites, now) {
         images.counters.missing.fetch_add(1, Ordering::Relaxed);
         ctx.cache = Some("missing");
         respond_status(session, ctx, 404, None).await?;
         return Ok(true);
     }
     let budget = images.budget(site);
-    let target = images.moved(&key, now);
+    let target = images.moved(&key, &sites, now);
     // Only requests to the upstream server itself spend its budget; see `wait`.
     let free = target.is_some() || !at_origin(site, ctx.hop.as_ref());
     if let Err(after) = wait(&budget, free).await {
@@ -467,13 +500,17 @@ mod tests {
         );
     }
 
+    fn sites() -> Arc<Sites> {
+        Arc::new(Sites::default())
+    }
+
     #[test]
     fn memories_are_bounded() {
         let images = Images::new();
-        let now = Instant::now();
+        let (now, sites) = (Instant::now(), sites());
         for i in 0..40_000 {
             let k = format!("{i:05}");
-            images.remember_missing(&k, now);
+            images.remember_missing(&k, &sites, now);
         }
         assert_eq!(
             images.stats().missing as usize,
@@ -485,7 +522,7 @@ mod tests {
             path: format!("/img/{i:04}").into_bytes(),
         };
         for i in 0..100_000 {
-            images.remember_moved(&format!("{i:06}"), target(i % 10_000), now);
+            images.remember_moved(&format!("{i:06}"), target(i % 10_000), &sites, now);
         }
         let per = "img.example.com".len() + "/img/0000".len() + 96 + 6 + piano_cache::ENTRY;
         assert_eq!(images.stats().moved as usize, MOVED_MEMORY / per);
@@ -494,22 +531,39 @@ mod tests {
     #[test]
     fn memories_expire() {
         let images = Images::new();
-        let now = Instant::now();
+        let (now, sites) = (Instant::now(), sites());
         let target = Target {
             host: "img.example.com".into(),
             port: 443,
             path: b"/img/1".to_vec(),
         };
-        images.remember_missing("a", now);
-        images.remember_moved("b", target.clone(), now);
-        assert!(images.is_missing("a", now + MISSING_TTL - Duration::from_secs(1)));
-        assert!(!images.is_missing("a", now + MISSING_TTL));
-        assert_eq!(
-            images.moved("b", now + MOVED_TTL - Duration::from_secs(1)),
-            Some(target)
-        );
-        assert_eq!(images.moved("b", now + MOVED_TTL), None);
+        images.remember_missing("a", &sites, now);
+        images.remember_moved("b", target.clone(), &sites, now);
+        let before = |ttl| now + ttl - Duration::from_secs(1);
+        assert!(images.is_missing("a", &sites, before(MISSING_TTL)));
+        assert!(!images.is_missing("a", &sites, now + MISSING_TTL));
+        assert_eq!(images.moved("b", &sites, before(MOVED_TTL)), Some(target));
+        assert_eq!(images.moved("b", &sites, now + MOVED_TTL), None);
         // Expired entries are dropped when found.
+        assert_eq!((images.stats().missing, images.stats().moved), (0, 0));
+    }
+
+    #[test]
+    fn memories_hold_only_under_the_site_table_they_were_learned_with() {
+        let images = Images::new();
+        let (now, old, new) = (Instant::now(), sites(), sites());
+        let target = Target {
+            host: "img.example.com".into(),
+            port: 443,
+            path: b"/img/1".to_vec(),
+        };
+        images.remember_missing("a", &old, now);
+        images.remember_moved("b", target.clone(), &old, now);
+        assert!(images.is_missing("a", &old, now));
+        assert_eq!(images.moved("b", &old, now), Some(target));
+        // After a reload: neither applies, and both are dropped when found.
+        assert!(!images.is_missing("a", &new, now));
+        assert_eq!(images.moved("b", &new, now), None);
         assert_eq!((images.stats().missing, images.stats().moved), (0, 0));
     }
 }
