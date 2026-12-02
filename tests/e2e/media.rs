@@ -369,8 +369,10 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
         .await
         .unwrap();
     assert_eq!(res.status(), 302);
-    // A redirect handed to the client is not the media's first byte, whichever path
-    // gave it.
+    let line = &relay.access_lines(ACCESS_LOG, 4).await[3];
+    assert_eq!(line["handoff"], STREAM_HOST, "{line}");
+    // Whichever path gave it, a redirect handed to the client answers a GET but is not
+    // the media's first byte.
     let socket = relay.control_socket();
     let status = tokio::task::spawn_blocking(move || {
         piano_ctl::call(&socket, "status", Duration::from_secs(5))
@@ -379,7 +381,7 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
     .unwrap()
     .unwrap();
     let site_status = &status["sites"][0];
-    assert_eq!(site_status["total"]["media_answered"], 0, "{status}");
+    assert_eq!(site_status["total"]["media_answered"], 3, "{status}");
     assert_eq!(site_status["ttfb"]["media"]["count"], 0, "{status}");
 
     // Only media redirects go to the client.

@@ -599,6 +599,7 @@ impl Engine {
             }
             ctx.ttfb_counted = true;
         }
+        self.spec.counters.record_media_answered();
         ctx.cf_ray = resp.headers.get("cf-ray").cloned();
         self.head_sent = true;
         let start = Instant::now();
