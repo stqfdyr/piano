@@ -12,6 +12,7 @@ use crate::Sites;
 use crate::reach::Hop;
 use http::header::{AUTHORIZATION, COOKIE, USER_AGENT};
 use http::{HeaderName, HeaderValue};
+use piano_cache::CREDENTIAL_PARAMS;
 use pingora_http::RequestHeader;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -51,13 +52,7 @@ pub(crate) struct Redirects {
     map: Mutex<HashMap<Vec<u8>, Entry>>,
 }
 
-/// Query parameters and header fields that carry a client's credentials.
-const CREDENTIAL_PARAMS: [&str; 4] = [
-    "api_key",
-    "x-emby-token",
-    "x-emby-authorization",
-    "x-mediabrowser-token",
-];
+/// Header fields that carry a client's credentials.
 const CREDENTIAL_FIELDS: [HeaderName; 5] = [
     HeaderName::from_static("x-emby-token"),
     HeaderName::from_static("x-emby-authorization"),

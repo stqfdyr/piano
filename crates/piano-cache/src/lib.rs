@@ -9,5 +9,5 @@ mod key;
 mod lru;
 
 pub use budget::{Budget, BudgetState, Rate, Wait};
-pub use key::image_key;
+pub use key::{CREDENTIAL_PARAMS, image_key};
 pub use lru::{ENTRY, Lru, Weigh};
