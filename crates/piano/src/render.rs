@@ -778,6 +778,7 @@ pub fn reload(r: &ReloadReply) -> String {
         }
         if !r.restart_needed.is_empty() {
             let _ = writeln!(o, "restart needed for: {}", r.restart_needed.join(", "));
+            let _ = writeln!(o, "  → {}", piano::restart_hint(&r.restart_needed));
         }
     } else {
         let _ = writeln!(

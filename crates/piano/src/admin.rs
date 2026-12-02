@@ -511,7 +511,7 @@ fn findings(s: &Status, now: u64) -> Vec<Finding> {
                 "changed settings wait for a restart: {}",
                 s.config.restart_needed.join(", ")
             ),
-            None,
+            Some(crate::restart_hint(&s.config.restart_needed)),
         ));
     }
     let p = &s.process;

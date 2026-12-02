@@ -195,6 +195,23 @@ impl Drain {
     }
 }
 
+/// The setting name of the control socket among [`Fixed`]'s.
+const CONTROL_SOCKET: &str = "control.socket";
+
+/// What to do about settings a reload could not apply: an upgrade starts a process that
+/// reads them all, except the control socket, which the upgrade itself runs through.
+pub fn restart_hint<S: AsRef<str>>(settings: &[S]) -> &'static str {
+    let socket = settings.iter().any(|s| s.as_ref() == CONTROL_SOCKET);
+    match (socket, settings.len()) {
+        (false, _) => "piano upgrade applies them without cutting streams",
+        (true, 1) => "control.socket changes only with a restart",
+        (true, _) => {
+            "piano upgrade applies them without cutting streams, except control.socket, \
+             which changes only with a restart"
+        }
+    }
+}
+
 /// Settings read once at startup; a reload that changes them only warns.
 #[derive(PartialEq)]
 struct Fixed {
@@ -254,7 +271,7 @@ impl Fixed {
             out.push("limits.max_connections");
         }
         if self.socket != other.socket {
-            out.push("control.socket");
+            out.push(CONTROL_SOCKET);
         }
         if self.traffic != other.traffic {
             out.push("traffic.file");
@@ -877,6 +894,21 @@ fn build_sites(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_restart_hint_sends_all_but_the_control_socket_to_an_upgrade() {
+        let upgrade = "piano upgrade applies them without cutting streams";
+        assert_eq!(restart_hint(&["server.listen", "traffic.file"]), upgrade);
+        assert_eq!(
+            restart_hint(&[CONTROL_SOCKET]),
+            "control.socket changes only with a restart"
+        );
+        let both = restart_hint(&["server.listen", CONTROL_SOCKET]);
+        assert!(
+            both.starts_with(upgrade) && both.contains("except control.socket"),
+            "{both}"
+        );
+    }
 
     fn config(server: &str) -> Config {
         piano_config::parse(&format!(

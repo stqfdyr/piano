@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -193,8 +193,7 @@ fn human(v: &Value, color: Color) -> String {
 /// Reads complete lines from `reader`, passing each to `each`. A line still being
 /// written stays in `pending` for the next call. Lines are read as bytes and a line
 /// that is not UTF-8 is skipped like any other line that is no log line: a write cut
-/// short by a full disk leaves one, and a read can catch a write half-way through a
-/// character.
+/// short by a full disk leaves one.
 fn drain(
     reader: &mut impl BufRead,
     pending: &mut Vec<u8>,
@@ -223,27 +222,15 @@ pub struct Follower {
 }
 
 impl Follower {
-    /// Opens `path` at its start, or with `last` at about that many bytes before its
-    /// end, from the next whole line.
-    pub fn open(path: &Path, last: Option<u64>) -> io::Result<Self> {
+    /// Opens `path` at its start.
+    pub fn open(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
-        let mut reader = BufReader::new(file.try_clone()?);
-        let mut pending = Vec::new();
-        if let Some(n) = last {
-            let len = file.metadata()?.len();
-            if len > n {
-                // From the byte before, so that a line starting right at `len - n`
-                // is kept: what is read up to the next newline ends the line before.
-                reader.seek(SeekFrom::Start(len - n - 1))?;
-                reader.read_until(b'\n', &mut pending)?;
-                pending.clear();
-            }
-        }
+        let reader = BufReader::new(file.try_clone()?);
         Ok(Self {
             path: path.to_owned(),
             file,
             reader,
-            pending,
+            pending: Vec::new(),
         })
     }
 
@@ -303,7 +290,7 @@ fn last(
 pub fn tail(path: &Path, n: usize, follow: bool, filter: &Filter, out: &Output) -> io::Result<()> {
     let stdout = io::stdout();
     let mut w = stdout.lock();
-    let mut log = Follower::open(path, None)?;
+    let mut log = Follower::open(path)?;
     for l in &last(&mut log, n, filter, out)? {
         writeln!(w, "{l}")?;
     }
@@ -392,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn a_follower_can_start_near_the_end_and_follows_rotation() {
+    fn a_follower_follows_rotation() {
         let dir = std::env::temp_dir().join(format!("piano-follow-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("access.log");
@@ -404,14 +391,14 @@ third
 ",
         )
         .unwrap();
-        let mut f = Follower::open(&path, Some(10)).unwrap();
+        let mut f = Follower::open(&path).unwrap();
         let mut seen = Vec::new();
         f.poll(|l| {
             seen.push(l.to_owned());
             Ok(())
         })
         .unwrap();
-        assert_eq!(seen, ["third"]);
+        assert_eq!(seen, ["first line", "second", "third"]);
         std::fs::write(
             dir.join("next"),
             "after rotation
@@ -427,7 +414,7 @@ third
             })
             .unwrap();
         }
-        assert_eq!(seen, ["third", "after rotation"]);
+        assert_eq!(seen, ["first line", "second", "third", "after rotation"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -457,7 +444,7 @@ third
         };
         let a = Filter::new(Some("a".into()), None, None).unwrap();
         let tail = |n, filter: &Filter| {
-            let mut log = Follower::open(&path, None).unwrap();
+            let mut log = Follower::open(&path).unwrap();
             let got: Vec<String> = last(&mut log, n, filter, &out).unwrap().into();
             // What follows starts after everything read.
             let mut rest = Vec::new();
@@ -484,8 +471,7 @@ third
         let dir = temp_dir("truncate");
         let path = dir.join("access.log");
         std::fs::write(&path, "one\ntwo\n").unwrap();
-        // Asked for as much as the file holds, it reads the first line too.
-        let mut f = Follower::open(&path, Some(8)).unwrap();
+        let mut f = Follower::open(&path).unwrap();
         let mut seen = Vec::new();
         let mut each = |l: &str| {
             seen.push(l.to_owned());
@@ -496,24 +482,6 @@ third
         f.poll(&mut each).unwrap();
         f.poll(&mut each).unwrap();
         assert_eq!(seen, ["one", "two", "new"]);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_follower_keeps_a_line_that_starts_where_it_starts() {
-        let dir = temp_dir("boundary");
-        let path = dir.join("access.log");
-        std::fs::write(&path, "aa\nbb\ncc\n").unwrap();
-        for (last, want) in [(6, &["bb", "cc"][..]), (5, &["cc"]), (2, &[])] {
-            let mut f = Follower::open(&path, Some(last)).unwrap();
-            let mut seen = Vec::new();
-            f.read(|l| {
-                seen.push(l.to_owned());
-                Ok(())
-            })
-            .unwrap();
-            assert_eq!(seen, want, "{last}");
-        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
