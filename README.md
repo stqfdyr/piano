@@ -142,8 +142,9 @@ without the site's rules, to see what the upstream does with each `--ua`: redire
 pass as a client follows them, and a stream URL on another host is read from that
 host. Upstreams may refuse User-Agents they do not know, including the default
 `piano/<version>`. Through the relay a step also fails when an answer names the
-upstream or the stream is on another host. Exit code 0 when every step passed, 1
-otherwise, 2 when the configuration or the site name is wrong.
+upstream or the stream is on another host; a stream the relay hands off to one of the
+site's `handoff` hosts is read from that host, as a player does. Exit code 0 when
+every step passed, 1 otherwise, 2 when the configuration or the site name is wrong.
 
 ## Check the setup
 

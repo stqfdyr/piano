@@ -26,7 +26,7 @@
 //! - `/videos/{key}/…` and `/__file/{key}`: a scripted media file of `len` pattern bytes
 //!   (query `len=N`), with single-range support (a Range whose `If-Range` does not match
 //!   the ETag is ignored); see [`Plan`] for `plan=…`. With
-//!   `redirect=1`, `/videos/…` answers 302 to `/__file/{key}` with the other
+//!   `redirect=1`, `/videos/…` (also under `/emby`) answers 302 to `/__file/{key}` with the other
 //!   parameters (`redirect=HOST`: to `https://HOST:{port}/__file/{key}`), setting a
 //!   session cookie as one upstream does; `rdelay_ms=N` delays that answer, and
 //!   `cookie=1` makes the file set a cookie too.
@@ -47,7 +47,8 @@
 //!   `Sessions/Logout`. Without the token they answer 401; a User-Agent starting with
 //!   [`BLOCKED_UA`] gets 403 on all but `System/Info/Public`, as an upstream's UA policy;
 //!   one starting with [`ELSEWHERE_UA`] gets the stream URL on [`STREAM_HOST`] and images
-//!   moved, as some upstreams answer some players. `/videos/` media paths are also served
+//!   moved, as some upstreams answer some players; one starting with [`HANDOFF_UA`] gets
+//!   a stream URL that redirects to [`STREAM_HOST`]. `/videos/` media paths are also served
 //!   under `/emby`.
 //! - `/__drop/{key}`: no answer; the connection is reset (HTTP/1) or the stream closed
 //!   (HTTP/2), as by an upstream or firewall that dropped a pooled connection.
@@ -120,6 +121,8 @@ pub const BLOCKED_UA: &str = "Blocked/";
 /// User-Agent prefix that gets an absolute stream URL on [`STREAM_HOST`] and `/Items`
 /// images as 301.
 pub const ELSEWHERE_UA: &str = "Elsewhere/";
+/// User-Agent prefix whose stream URL redirects to [`STREAM_HOST`].
+pub const HANDOFF_UA: &str = "Handoff/";
 /// The host of the stream URL [`ELSEWHERE_UA`] gets; this origin serves it too.
 pub const STREAM_HOST: &str = "vod.example.net";
 
@@ -662,7 +665,7 @@ async fn emby(req: &mut Request<Incoming>, state: &State) -> Option<Response<Res
             format!(
                 concat!(
                     r#"{{"MediaSources":[{{"Path":"https://{origin}/media/{item}.mkv","#,
-                    r#""DirectStreamUrl":"{base}/videos/{item}/stream.mkv?len={len}&api_key={token}"}}],"#,
+                    r#""DirectStreamUrl":"{base}/videos/{item}/stream.mkv?len={len}&api_key={token}{to}"}}],"#,
                     r#""PlaySessionId":"s1"}}"#
                 ),
                 origin = crate::ORIGIN_HOST,
@@ -675,6 +678,11 @@ async fn emby(req: &mut Request<Incoming>, state: &State) -> Option<Response<Res
                         .and_then(|h| h.rsplit_once(':'))
                         .map_or_else(String::new, |(_, p)| format!(":{p}"));
                     format!("https://{STREAM_HOST}{port}")
+                } else {
+                    String::new()
+                },
+                to = if ua.starts_with(HANDOFF_UA) {
+                    format!("&redirect={STREAM_HOST}")
                 } else {
                     String::new()
                 },
@@ -1002,7 +1010,9 @@ async fn media(req: &Request<Incoming>, key: String, state: &State) -> Response<
             .split('&')
             .find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))
     };
-    if let Some(to) = param("redirect").filter(|_| req.uri().path().starts_with("/videos/")) {
+    let path = req.uri().path();
+    let video = path.starts_with("/videos/") || path.starts_with("/emby/videos/");
+    if let Some(to) = param("redirect").filter(|_| video) {
         *state
             .seqs
             .lock()

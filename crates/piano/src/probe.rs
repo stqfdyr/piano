@@ -6,10 +6,11 @@
 //! see what the upstream does with a given User-Agent. Every request opens its own
 //! connection, so the times include connecting and the TLS handshake. Directly, a stream
 //! URL on another host is fetched from that host and redirects pass, as a client goes
-//! there itself; through the relay both must stay on the site.
+//! there itself; through the relay both must stay on the site, except a stream the relay
+//! hands off to a host of the site's `handoff` list, which is read from that host.
 
 use piano_config::{Config, Site};
-use piano_proxy::follow;
+use piano_proxy::follow::{self, FollowRules};
 use piano_telemetry::redact;
 use piano_upstream::Resolver;
 use piano_upstream::resolve::is_public;
@@ -428,12 +429,17 @@ impl Probe<'_> {
         {
             Ok(a) => {
                 let (ok, mut note, found) = judge(&a);
-                // Upstreams that let in only the clients they know refuse piano's name.
-                if !ok && a.status == 403 && self.own_agent && elsewhere.is_none() {
+                // Upstreams, and the hosts they send players to, that let in only the
+                // clients they know refuse piano's name.
+                if !ok && a.status == 403 && self.own_agent {
                     if !note.is_empty() {
                         note.push_str(" · ");
                     }
-                    note.push_str("the upstream may refuse piano's User-Agent; try --ua");
+                    note.push_str(if elsewhere.is_none() {
+                        "the upstream may refuse piano's User-Agent; try --ua"
+                    } else {
+                        "the host may refuse piano's User-Agent; try --ua"
+                    });
                 }
                 let step = Step {
                     user_agent: ua.to_owned(),
@@ -474,6 +480,12 @@ impl Probe<'_> {
         if !self.direct || s.is_at(self.target) {
             return Ok((None, s.path));
         }
+        Ok((Some(self.reach(&s).await?), s.path))
+    }
+
+    /// Where a client connects for `s`: the target's address for the target's own name,
+    /// else the host's public address.
+    async fn reach(&self, s: &StreamUrl<'_>) -> Result<Target, String> {
         let ip = if s.host.eq_ignore_ascii_case(&self.target.name) {
             self.target.addr.ip()
         } else if let Some(ip) = s.address()? {
@@ -487,8 +499,7 @@ impl Probe<'_> {
                 .ok_or_else(|| format!("{} has no address", s.host))?
                 .ip()
         };
-        let target = Target::new(SocketAddr::new(ip, s.port), s.host, s.tls);
-        Ok((Some(target), s.path))
+        Ok(Target::new(SocketAddr::new(ip, s.port), s.host, s.tls))
     }
 
     /// A step that failed before its request was sent.
@@ -583,6 +594,10 @@ impl Probe<'_> {
     /// The steps for one User-Agent.
     async fn round(&mut self, ua: &str) {
         let leaks = self.upstream_names();
+        let handoff = FollowRules {
+            handoff: self.site.handoff.clone(),
+            ..FollowRules::default()
+        };
         let site_host = self.site.host.to_ascii_lowercase();
         let direct = self.direct;
         self.step(
@@ -781,37 +796,63 @@ impl Probe<'_> {
             }
         };
         let range = [("range", format!("bytes=0-{}", RANGE_BYTES - 1))];
-        self.step_at(
-            elsewhere.as_ref(),
-            ua,
-            "media",
-            ("GET", &path, None, RANGE_BYTES as usize),
-            &range,
-            |a| {
-                let total = a
-                    .content_range
-                    .as_deref()
-                    .and_then(|r| r.rsplit('/').next())
-                    .and_then(|t| t.parse::<u64>().ok());
-                match a.status {
-                    206 => (
-                        !a.body.is_empty(),
-                        total.map_or_else(String::new, |t| format!("of {t} bytes")),
-                        (),
-                    ),
-                    200 => (
-                        false,
-                        "the range was ignored: 200 with the whole file".into(),
-                        (),
-                    ),
-                    _ => match followed(direct, a) {
-                        Some(to) => (true, to, ()),
-                        None => (false, refused(a), ()),
+        let handed = self
+            .step_at(
+                elsewhere.as_ref(),
+                ua,
+                "media",
+                ("GET", &path, None, RANGE_BYTES as usize),
+                &range,
+                |a| {
+                    // The relay hands a stream off only with a 302, and only to the site's
+                    // `handoff` hosts.
+                    let to = a
+                        .location
+                        .as_deref()
+                        .filter(|_| !direct && a.status == 302)
+                        .and_then(|l| Some((l, StreamUrl::parse(l).ok()?)))
+                        .filter(|(_, s)| handoff.hands_off(&s.host.to_ascii_lowercase()));
+                    match to {
+                        Some((l, _)) => (
+                            true,
+                            format!("handed off to {}", url_host(l)),
+                            Some(l.to_owned()),
+                        ),
+                        None => {
+                            let (ok, note) = ranged(direct, a);
+                            (ok, note, None)
+                        }
+                    }
+                },
+            )
+            .await
+            .flatten();
+        let Some(location) = handed else {
+            return;
+        };
+        // As a player, which reads the stream from where it was handed off to.
+        let at = match StreamUrl::parse(&location) {
+            Ok(s) => self.reach(&s).await.map(|t| (t, s.path)),
+            Err(e) => Err(e),
+        };
+        match at {
+            Ok((target, path)) => {
+                self.step_at(
+                    Some(&target),
+                    ua,
+                    "handoff",
+                    ("GET", &path, None, RANGE_BYTES as usize),
+                    &range,
+                    // Only the range itself shows the player can read the stream there.
+                    |a| {
+                        let (ok, note) = ranged(true, a);
+                        (ok && a.status == 206, note, ())
                     },
-                }
-            },
-        )
-        .await;
+                )
+                .await;
+            }
+            Err(e) => self.failed(ua, "handoff", e),
+        }
     }
 
     /// Upstream host names a relayed answer must not contain.
@@ -917,6 +958,30 @@ impl<'u> StreamUrl<'u> {
             Ok(ip) => Ok(Some(ip)),
             Err(_) => Ok(None),
         }
+    }
+}
+
+/// The judgement on an answer to a stream's first range; `redirects` lets a redirect
+/// pass as a client follows it.
+fn ranged(redirects: bool, a: &Answer) -> (bool, String) {
+    let total = a
+        .content_range
+        .as_deref()
+        .and_then(|r| r.rsplit('/').next())
+        .and_then(|t| t.parse::<u64>().ok());
+    match a.status {
+        206 => (
+            !a.body.is_empty(),
+            total.map_or_else(String::new, |t| format!("of {t} bytes")),
+        ),
+        200 => (
+            false,
+            "the range was ignored: 200 with the whole file".into(),
+        ),
+        _ => match followed(redirects, a) {
+            Some(to) => (true, to),
+            None => (false, refused(a)),
+        },
     }
 }
 

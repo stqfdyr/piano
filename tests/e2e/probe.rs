@@ -2,8 +2,8 @@
 
 use piano::probe::{Args, Credentials, Report, run};
 use piano_e2e::origin::{
-    BLOCKED_UA, ELSEWHERE_UA, Origin, PROBE_ITEM, PROBE_MEDIA_LEN, PROBE_PASSWORD, PROBE_USER,
-    STREAM_HOST,
+    BLOCKED_UA, ELSEWHERE_UA, HANDOFF_UA, Origin, PROBE_ITEM, PROBE_MEDIA_LEN, PROBE_PASSWORD,
+    PROBE_USER, STREAM_HOST,
 };
 use piano_e2e::pki::Ca;
 use piano_e2e::relay::{Relay, RelaySetup};
@@ -188,6 +188,53 @@ async fn direct_goes_where_the_upstream_sends_a_client() {
     let failed: Vec<_> = r.steps.iter().filter(|s| !s.ok).map(|s| s.name).collect();
     assert_eq!(failed, ["playback"], "{r:#?}");
     assert_eq!(r.steps.last().unwrap().note, "no stream to read");
+}
+
+#[tokio::test]
+async fn a_stream_handed_off_is_read_where_the_client_is_sent() {
+    let ca = Ca::new("piano e2e");
+    let origin = Origin::start(&ca.leaf(&[ORIGIN_HOST, STREAM_HOST])).await;
+    let roots = [ca.cert_pem()];
+    let leaf = ca.leaf(&[SITE_HOST]);
+    let handing = format!("handoff = [\"{STREAM_HOST}\"]");
+    let relay = Relay::start(&RelaySetup {
+        names: &[STREAM_HOST],
+        site_toml: &handing,
+        ..RelaySetup::new(&leaf, &roots, origin.addr.port())
+    });
+    let ua = format!("{HANDOFF_UA}1.0");
+    let r = probe(&relay, &args(Some(PROBE_PASSWORD), false, &[&ua])).await;
+    assert!(r.ok(), "{r:#?}");
+    assert_eq!(
+        names(&r),
+        [
+            "login", "public", "views", "latest", "image", "playback", "media", "handoff"
+        ],
+        "{r:#?}"
+    );
+    let step = |name: &str| r.steps.iter().find(|s| s.name == name).unwrap();
+    assert_eq!(step("media").status, Some(302));
+    assert_eq!(
+        step("media").note,
+        format!("handed off to {STREAM_HOST}:{}", origin.addr.port())
+    );
+    let handoff = step("handoff");
+    assert_eq!((handoff.status, handoff.bytes), (Some(206), 1 << 20));
+    assert_eq!(handoff.note, format!("of {PROBE_MEDIA_LEN} bytes"));
+    // Read from the host it was handed off to, without the session token.
+    assert_eq!(origin.media_requests_to(PROBE_ITEM, STREAM_HOST), (1, 0));
+    assert_eq!(origin.redirects(PROBE_ITEM), 1);
+
+    // Without `handoff` the relay follows the redirect itself.
+    let relay = Relay::start(&RelaySetup {
+        names: &[STREAM_HOST],
+        ..RelaySetup::new(&leaf, &roots, origin.addr.port())
+    });
+    let r = probe(&relay, &args(Some(PROBE_PASSWORD), false, &[&ua])).await;
+    assert!(r.ok(), "{r:#?}");
+    assert_eq!(names(&r).last(), Some(&"media"));
+    assert_eq!(r.steps.last().unwrap().status, Some(206));
+    assert_eq!(origin.redirects(PROBE_ITEM), 2);
 }
 
 #[tokio::test]

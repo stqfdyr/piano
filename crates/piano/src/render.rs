@@ -195,7 +195,7 @@ pub fn probe(r: &piano::probe::Report, color: Color) -> String {
             },
             first,
             total,
-            s.note
+            printable(&s.note)
         );
         let line = line.trim_end();
         if s.ok {
@@ -896,6 +896,32 @@ mod tests {
         assert_eq!(line("total"), "total 3 B 3 B 24 B 24 B 225 B 225 B");
         assert!(out.contains("2026-11-20  alpha"), "{out}");
         assert!(!out.contains("2026-10-25  "), "{out}");
+    }
+
+    #[test]
+    fn probe_notes_from_upstreams_are_printable() {
+        let r = piano::probe::Report {
+            schema: piano::probe::PROBE_SCHEMA,
+            site: "media".into(),
+            via: "relay",
+            address: "127.0.0.1:443".into(),
+            server_name: "media.example.com".into(),
+            steps: vec![piano::probe::Step {
+                user_agent: "piano/0".into(),
+                name: "public",
+                ok: true,
+                status: Some(200),
+                bytes: 10,
+                first_byte_ms: Some(1),
+                total_ms: 1,
+                note: "Emby \u{1b}[2J4.9\u{9b}1m \u{202e}x".into(),
+            }],
+        };
+        let out = probe(&r, Color(false));
+        assert!(
+            out.contains("Emby \u{fffd}[2J4.9\u{fffd}1m \u{fffd}x"),
+            "{out:?}"
+        );
     }
 
     #[test]
