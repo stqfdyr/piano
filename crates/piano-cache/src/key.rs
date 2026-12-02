@@ -1,8 +1,9 @@
 //! Keys of image requests, for remembering redirects and misses.
 
-/// Query parameters that carry client credentials. Images are the same for every
-/// client of a site, so these must not split a key, and they must not be kept.
-const CREDENTIALS: [&str; 4] = [
+/// Query parameters that carry an Emby client's credentials, matched without regard to
+/// case. Images are the same for every client of a site, so these must not split an
+/// image key, and they must not be kept.
+pub const CREDENTIAL_PARAMS: [&str; 4] = [
     "api_key",
     "x-emby-token",
     "x-emby-authorization",
@@ -22,7 +23,7 @@ pub fn image_key(site: &str, target: &[u8]) -> String {
         .filter(|p| !p.is_empty())
         .filter(|p| {
             let name = p.split(|&b| b == b'=').next().unwrap_or_default();
-            !CREDENTIALS
+            !CREDENTIAL_PARAMS
                 .iter()
                 .any(|c| c.as_bytes().eq_ignore_ascii_case(name))
         })
