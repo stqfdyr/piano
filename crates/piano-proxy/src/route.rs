@@ -65,7 +65,8 @@ impl RouteClass {
     /// playback progress reports are quick and frequent and would hide it.
     pub fn ttfb(self, method: &Method) -> Option<Ttfb> {
         match self {
-            Self::Media => Some(Ttfb::Media),
+            // Only a GET starts playback.
+            Self::Media if method == Method::GET => Some(Ttfb::Media),
             Self::Image => Some(Ttfb::Image),
             Self::PlaybackInfo | Self::Info => Some(Ttfb::Browse),
             Self::Api if method == Method::GET => Some(Ttfb::Browse),
@@ -296,7 +297,7 @@ mod tests {
     fn times_what_a_client_waits_on() {
         let (get, post) = (Method::GET, Method::POST);
         for (class, get_ttfb, post_ttfb) in [
-            (Media, Some(Ttfb::Media), Some(Ttfb::Media)),
+            (Media, Some(Ttfb::Media), None),
             (Image, Some(Ttfb::Image), Some(Ttfb::Image)),
             (PlaybackInfo, Some(Ttfb::Browse), Some(Ttfb::Browse)),
             (Info, Some(Ttfb::Browse), Some(Ttfb::Browse)),

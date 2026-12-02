@@ -896,7 +896,9 @@ impl ProxyHttp for Relay {
             counters.add_sent(ctx.class.kind(), sent);
         }
         counters.record(status, end, ctx.attempts.len(), reused);
+        // A redirect handed to the client is not the media's first byte, as in the engine.
         if !ctx.ttfb_counted
+            && ctx.handoff.is_none()
             && let (Some(t), Some(kind)) = (ctx.ttfb, ctx.class.ttfb(&session.req_header().method))
         {
             counters.record_ttfb(kind, t);
