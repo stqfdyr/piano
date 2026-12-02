@@ -342,6 +342,25 @@ async fn a_remembered_target_that_is_gone_during_a_pause_is_not_asked_for_again(
     assert_eq!(w.origin.hits("/Items/p9/Images/Primary"), 1);
 }
 
+/// Only image GETs meet the memories: an upload to an image path reaches the upstream
+/// even while a 404 for it is remembered.
+#[tokio::test]
+async fn uploads_pass_the_memories_by() {
+    let w = world().await;
+    let path = "/Items/w1/Images/Primary?codes=404,200";
+    assert_eq!(w.get(path).await.status, 404);
+    let url = format!("https://{SITE_HOST}:{}{path}", w.relay.addr.port());
+    let res = client(w.ca.cert_der(), SITE_HOST, w.relay.addr, Proto::H2)
+        .post(url)
+        .body("image bytes")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    assert_eq!(w.origin.hits("/Items/w1/Images/Primary"), 2);
+    assert_eq!(w.cache_fields(2).await, ["fetched", "-"]);
+}
+
 #[tokio::test]
 async fn temporary_redirects_are_not_remembered() {
     let w = world().await;
