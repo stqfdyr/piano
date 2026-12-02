@@ -212,6 +212,11 @@ pub fn restart_hint<S: AsRef<str>>(settings: &[S]) -> &'static str {
     }
 }
 
+/// The plural ending of an English noun after the count `n`.
+pub fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
 /// Settings read once at startup; a reload that changes them only warns.
 #[derive(PartialEq)]
 struct Fixed {
@@ -696,9 +701,10 @@ impl Live {
     fn terminate(&self) {
         self.stop.terminate();
         self.drain.limit(self.fixed.shutdown_timeout.get());
+        let open = self.accept.open_connections();
         log::info!(
-            "stopping: {} client connections open, waiting up to {}s for their requests",
-            self.accept.open_connections(),
+            "stopping: {open} client connection{} open, waiting up to {}s for their requests",
+            plural(open),
             self.fixed.shutdown_timeout.get().as_secs_f64(),
         );
         if let Some(pid) = self.predecessor {

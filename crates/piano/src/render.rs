@@ -1,6 +1,7 @@
 //! Text output of the management commands.
 
 use chrono::{Days, FixedOffset, NaiveDate};
+use piano::plural;
 use piano::traffic::{Record, SiteBytes, sum_since};
 use piano_ctl::proto::{
     CacheStats, Counts, Latency, Level, ReloadReply, Status, Stream, UpgradeReply,
@@ -615,10 +616,6 @@ pub fn printable(s: &str) -> Cow<'_, str> {
     }
 }
 
-pub fn plural(n: usize) -> &'static str {
-    if n == 1 { "" } else { "s" }
-}
-
 pub fn cache(c: &CacheStats) -> String {
     let mut o = String::new();
     let _ = writeln!(
@@ -774,9 +771,10 @@ pub fn upgrade(r: &UpgradeReply) -> String {
         );
         let _ = writeln!(
             o,
-            "pid {} keeps {} media streams until they end, {} at most",
+            "pid {} keeps {} media stream{} until they end, {} at most",
             r.old_pid,
             r.draining_streams,
+            plural(r.draining_streams),
             duration(r.drain_limit_secs)
         );
     } else {

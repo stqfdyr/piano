@@ -813,7 +813,7 @@ fn config_check(path: &Path) -> ExitCode {
         eprintln!("warning: {w}");
     }
     let n = config.sites.len();
-    println!("{}: ok ({n} site{})", path.display(), render::plural(n));
+    println!("{}: ok ({n} site{})", path.display(), piano::plural(n));
     if warnings.is_empty() {
         ExitCode::SUCCESS
     } else {

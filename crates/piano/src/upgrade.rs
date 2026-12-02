@@ -112,10 +112,11 @@ pub(crate) async fn upgrade(
         Ok(()) => {
             reply.ok = true;
             info!(
-                "upgrade: pid {} serves after {} ms; draining {} media streams for up to {}s",
+                "upgrade: pid {} serves after {} ms; draining {} media stream{} for up to {}s",
                 reply.new_pid.unwrap_or_default(),
                 reply.ready_ms.unwrap_or_default(),
                 reply.draining_streams,
+                crate::plural(reply.draining_streams),
                 reply.drain_limit_secs
             );
         }
