@@ -168,7 +168,7 @@ async fn responses_name_their_request_and_the_relay_time() {
 }
 
 #[tokio::test]
-async fn local_answers_and_error_pages_carry_hsts_and_the_request_id() {
+async fn local_answers_and_error_pages_carry_the_request_id() {
     let w = world().await;
     let c = client(w.ca.cert_der(), SITE_HOST, w.relay.addr, Proto::H1);
     let health = c.get(url(&w, "/__piano/health")).send().await.unwrap();
@@ -181,11 +181,18 @@ async fn local_answers_and_error_pages_carry_hsts_and_the_request_id() {
         .await
         .unwrap();
     assert_eq!(misdirected.status(), 421);
+    assert_eq!(
+        health.headers()["strict-transport-security"],
+        "max-age=31536000; includeSubDomains"
+    );
+    // That Host is no site of ours: its transport policy is not ours to set.
+    assert!(
+        misdirected
+            .headers()
+            .get("strict-transport-security")
+            .is_none()
+    );
     for res in [&health, &misdirected] {
-        assert_eq!(
-            res.headers()["strict-transport-security"],
-            "max-age=31536000; includeSubDomains"
-        );
         stamp(res.headers());
     }
 }

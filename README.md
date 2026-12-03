@@ -182,8 +182,9 @@ level  = "info"                        # error | warn | info | debug | trace
   INFO is lifecycle. `--log-level` overrides the configured level.
 - Each request carries a `rid` and each connection a `cid`; diagnostic records about a
   request carry the same `rid=`, so the two logs can be joined.
-- Every response tells the client its `rid` in `X-Request-Id`, and adds
-  `relay;dur=<ms>` to `Server-Timing`: the time from reading the request head to having
+- Every response to a request the relay took in (all but those pingora refuses before
+  the relay sees them, such as a malformed head) tells the client its `rid` in
+  `X-Request-Id`, and adds `relay;dur=<ms>` to `Server-Timing`: the time from reading the request head to having
   the response head ready, waiting for the upstream included. A client that logs both
   can point at the exact access log line, and tell time spent behind the relay from time
   spent between the relay and itself.

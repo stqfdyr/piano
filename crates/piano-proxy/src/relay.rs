@@ -300,10 +300,14 @@ async fn respond_local(
 
 /// Answers with pingora's error page for `code`, stamped like every other response. As
 /// pingora's own `respond_error`, it closes the connection afterwards and writes nothing
-/// once a response has started.
+/// once a response has started. A 421 carries no HSTS: its Host may be a name the
+/// certificate covers but no site serves (a browser reusing a connection for it), and
+/// the relay must not set that name's transport policy.
 async fn respond_error(session: &mut Session, ctx: &Ctx, code: u16) -> Result<()> {
     let mut resp = gen_error_response(code);
-    headers::add_hsts(&mut resp)?;
+    if code != 421 {
+        headers::add_hsts(&mut resp)?;
+    }
     headers::stamp(&mut resp, ctx.rid, ctx.start)?;
     session
         .as_downstream_mut()
@@ -727,7 +731,10 @@ impl ProxyHttp for Relay {
     ) -> Result<()> {
         let site_host = ctx.site()?.host.clone();
         headers::scrub_response(upstream_response, ctx.target_host()?, &site_host)?;
-        headers::stamp(upstream_response, ctx.rid, ctx.start)?;
+        // Interim heads (100, 103) are not the answer; 101 is.
+        if !upstream_response.status.is_informational() || upstream_response.status == 101 {
+            headers::stamp(upstream_response, ctx.rid, ctx.start)?;
+        }
         if ctx
             .hop
             .as_ref()
