@@ -182,6 +182,11 @@ level  = "info"                        # error | warn | info | debug | trace
   INFO is lifecycle. `--log-level` overrides the configured level.
 - Each request carries a `rid` and each connection a `cid`; diagnostic records about a
   request carry the same `rid=`, so the two logs can be joined.
+- Every response tells the client its `rid` in `X-Request-Id`, and adds
+  `relay;dur=<ms>` to `Server-Timing`: the time from reading the request head to having
+  the response head ready, waiting for the upstream included. A client that logs both
+  can point at the exact access log line, and tell time spent behind the relay from time
+  spent between the relay and itself.
 - Credentials are always removed: values of parameters and headers named `api_key`,
   `apikey` or ending in `token` or `authorization` become `REDACTED` in both logs,
   including the request headers printed at the `debug` level.

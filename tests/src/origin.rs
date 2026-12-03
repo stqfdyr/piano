@@ -571,6 +571,8 @@ async fn handle(mut req: Request<Incoming>, state: State) -> Result<Response<Res
             .header("reporting-endpoints", "default=\"https://a.example.net/r\"")
             .header("speculation-rules", "\"/rules.json\"")
             .header("x-frame-options", "DENY")
+            .header("x-request-id", "origin-1")
+            .header("server-timing", "cfL4;desc=\"?rtt=1\"")
             .header("set-cookie", "s=1; Path=/; Domain=origin.example.net")
             .header("set-cookie", "t=2; Path=/")
             .body(full(Bytes::new()))

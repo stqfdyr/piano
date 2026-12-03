@@ -2,7 +2,7 @@
 //! relayed as they come, not kept.
 
 use piano_ctl::proto::{CacheStats, PurgeReply};
-use piano_e2e::client::{Proto, client};
+use piano_e2e::client::{Proto, client, stamp};
 use piano_e2e::origin::Origin;
 use piano_e2e::pki::Ca;
 use piano_e2e::relay::{ACCESS_LOG, Relay, RelaySetup};
@@ -182,6 +182,7 @@ async fn an_upstream_429_pauses_image_requests_only() {
         .parse()
         .unwrap();
     assert!((25..=31).contains(&after), "{after}");
+    stamp(&shed.headers);
     assert_eq!(w.origin.hits("/Items/l2/Images/Primary"), 0);
     // Browsing still reaches the upstream.
     assert_eq!(w.get("/__info").await.status, 200);

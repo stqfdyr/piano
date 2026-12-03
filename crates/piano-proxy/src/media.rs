@@ -579,6 +579,7 @@ impl Engine {
         media: bool,
     ) -> Result<()> {
         headers::scrub_response(&mut resp, host, &self.spec.site()?.host)?;
+        headers::stamp(&mut resp, ctx.rid, ctx.start)?;
         self.resume = Resume::of(&head(&resp));
         self.pos = self.resume.as_ref().map_or(0, |r| r.start);
         let size = match &self.resume {

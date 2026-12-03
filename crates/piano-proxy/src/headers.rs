@@ -2,9 +2,11 @@
 
 use http::HeaderValue;
 use http::header::{COOKIE, SET_COOKIE, USER_AGENT};
+use piano_telemetry::Id;
 use pingora_error::{ErrorType, OrErr, Result};
 use pingora_http::{RequestHeader, ResponseHeader};
 use regex::bytes::Regex;
+use std::time::Instant;
 
 /// Request headers that would tell the upstream who the client is; never forwarded.
 pub const CLIENT_IP_HEADERS: [&str; 12] = [
@@ -196,6 +198,26 @@ pub fn drop_cookies(resp: &mut ResponseHeader) {
 
 pub fn add_hsts(resp: &mut ResponseHeader) -> Result<()> {
     resp.insert_header(http::header::STRICT_TRANSPORT_SECURITY, HSTS)
+}
+
+/// Carries the request id of the access and diagnostic logs; replaces the upstream's.
+pub const REQUEST_ID: &str = "x-request-id";
+
+/// Not among `http`'s constants.
+pub const SERVER_TIMING: &str = "server-timing";
+
+/// Names the request and the relay's share of its latency on every response: a client
+/// can quote the id when it reports a problem, and subtract the relay's time from what
+/// it measured itself. `Server-Timing` gets `relay;dur=<ms>`, the time from reading the
+/// request head to having this response head, as the access log's `ttfb_ms`; the
+/// upstream's own metrics stay.
+pub fn stamp(resp: &mut ResponseHeader, rid: Id, since: Option<Instant>) -> Result<()> {
+    resp.insert_header(REQUEST_ID, rid.to_string())?;
+    if let Some(t) = since {
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        resp.append_header(SERVER_TIMING, format!("relay;dur={ms:.1}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
