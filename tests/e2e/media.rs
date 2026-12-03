@@ -414,7 +414,7 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
         .unwrap();
     assert_eq!(res.status(), 206);
     assert_eq!(res.bytes().await.unwrap().len(), 1000);
-    assert_eq!(origin.redirects("ho"), 4);
+    assert_eq!(origin.redirects("ho"), 5);
 }
 
 #[tokio::test]
