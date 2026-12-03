@@ -209,8 +209,8 @@ pub const SERVER_TIMING: &str = "server-timing";
 /// Names the request and the relay's share of its latency on every response: a client
 /// can quote the id when it reports a problem, and subtract the relay's time from what
 /// it measured itself. `Server-Timing` gets `relay;dur=<ms>`, the time from reading the
-/// request head to having this response head, as the access log's `ttfb_ms`; the
-/// upstream's own metrics stay.
+/// request head to having this response head (measured like the access log's `ttfb_ms`,
+/// a moment later); the upstream's own metrics stay.
 pub fn stamp(resp: &mut ResponseHeader, rid: Id, since: Option<Instant>) -> Result<()> {
     resp.insert_header(REQUEST_ID, rid.to_string())?;
     if let Some(t) = since {
