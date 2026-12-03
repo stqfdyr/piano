@@ -1,9 +1,9 @@
 //! Request and response header policy.
 
-use piano_e2e::client::{Proto, client};
+use piano_e2e::client::{Proto, client, stamp};
 use piano_e2e::origin::Origin;
 use piano_e2e::pki::Ca;
-use piano_e2e::relay::{Relay, RelaySetup};
+use piano_e2e::relay::{ACCESS_LOG, Relay, RelaySetup};
 use piano_e2e::{ORIGIN_HOST, SITE_HOST};
 
 const SITE_TOML: &str = r#"[[site.ua]]
@@ -30,7 +30,7 @@ async fn world() -> World {
         site_toml: SITE_TOML,
         names: &[],
         origin_ips: &[],
-        access_log: piano_e2e::relay::ACCESS_LOG,
+        access_log: ACCESS_LOG,
         limits: "",
         read_timeout: std::time::Duration::from_secs(5),
         control: false,
@@ -138,12 +138,54 @@ async fn response_policy_hides_reporting_and_moves_cookies() {
 }
 
 #[tokio::test]
-async fn local_answers_carry_hsts() {
+async fn responses_name_their_request_and_the_relay_time() {
+    let w = world().await;
+    let mut ids = Vec::new();
+    for proto in [Proto::H1, Proto::H2] {
+        let c = client(w.ca.cert_der(), SITE_HOST, w.relay.addr, proto);
+        let res = c.get(url(&w, "/__cdn")).send().await.unwrap();
+        let h = res.headers();
+        let (id, ms) = stamp(h);
+        assert!((0.0..5000.0).contains(&ms), "{proto:?}: {ms}");
+        // The upstream's own metrics stay; its request id gives way to the relay's.
+        assert!(
+            h.get_all("server-timing")
+                .iter()
+                .any(|v| v == "cfL4;desc=\"?rtt=1\""),
+            "{proto:?}: {h:?}"
+        );
+        assert_eq!(h.get_all("x-request-id").iter().count(), 1, "{proto:?}");
+        ids.push(id);
+    }
+    let lines = w.relay.access_lines(ACCESS_LOG, 2).await;
+    let mut logged: Vec<String> = lines
+        .iter()
+        .map(|l| l["rid"].as_str().unwrap().to_owned())
+        .collect();
+    logged.sort();
+    ids.sort();
+    assert_eq!(logged, ids);
+}
+
+#[tokio::test]
+async fn local_answers_and_error_pages_carry_hsts_and_the_request_id() {
     let w = world().await;
     let c = client(w.ca.cert_der(), SITE_HOST, w.relay.addr, Proto::H1);
-    let res = c.get(url(&w, "/__piano/health")).send().await.unwrap();
-    assert_eq!(
-        res.headers()["strict-transport-security"],
-        "max-age=31536000; includeSubDomains"
-    );
+    let health = c.get(url(&w, "/__piano/health")).send().await.unwrap();
+    assert_eq!(health.status(), 200);
+    // A Host the relay does not serve gets pingora's error page.
+    let misdirected = c
+        .get(url(&w, "/emby/System/Info"))
+        .header("host", "other.example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(misdirected.status(), 421);
+    for res in [&health, &misdirected] {
+        assert_eq!(
+            res.headers()["strict-transport-security"],
+            "max-age=31536000; includeSubDomains"
+        );
+        stamp(res.headers());
+    }
 }

@@ -32,6 +32,7 @@ use pingora_core::connectors::ConnectorOptions;
 use pingora_core::modules::http::compression::ResponseCompression;
 use pingora_core::protocols::Digest;
 use pingora_core::protocols::http::compression::Algorithm;
+use pingora_core::protocols::http::error_resp::gen_error_response;
 use pingora_core::upstreams::peer::HttpPeer;
 use pingora_error::{Error, ErrorSource, ErrorType, OrErr, Result};
 use pingora_http::authority::{RawTargetAuthority, raw_target_authority};
@@ -277,17 +278,36 @@ fn sni(session: &Session) -> Option<&str> {
     conn(session)?.sni.as_deref()
 }
 
-/// Answers locally with a small text body. Unlike `respond_error`, the connection
+/// Answers locally with a small text body. Unlike [`respond_error`], the connection
 /// stays open for further requests.
-async fn respond_local(session: &mut Session, status: u16, body: &'static [u8]) -> Result<()> {
+async fn respond_local(
+    session: &mut Session,
+    ctx: &Ctx,
+    status: u16,
+    body: &'static [u8],
+) -> Result<()> {
     let mut resp = ResponseHeader::build(status, Some(3))?;
     resp.insert_header(CONTENT_TYPE, "text/plain")?;
     resp.insert_header(CONTENT_LENGTH, body.len())?;
     resp.insert_header(CACHE_CONTROL, "no-store")?;
     headers::add_hsts(&mut resp)?;
+    headers::stamp(&mut resp, ctx.rid, ctx.start)?;
     session.write_response_header(Box::new(resp), false).await?;
     session
         .write_response_body(Some(Bytes::from_static(body)), true)
+        .await
+}
+
+/// Answers with pingora's error page for `code`, stamped like every other response. As
+/// pingora's own `respond_error`, it closes the connection afterwards and writes nothing
+/// once a response has started.
+async fn respond_error(session: &mut Session, ctx: &Ctx, code: u16) -> Result<()> {
+    let mut resp = gen_error_response(code);
+    headers::add_hsts(&mut resp)?;
+    headers::stamp(&mut resp, ctx.rid, ctx.start)?;
+    session
+        .as_downstream_mut()
+        .write_error_response(resp, Bytes::new())
         .await
 }
 
@@ -466,19 +486,19 @@ impl ProxyHttp for Relay {
         let Some(index) = request_authority(session.req_header()).and_then(|a| sites.find(a))
         else {
             ctx.class = RouteClass::Local;
-            session.respond_error(421).await?;
+            respond_error(session, ctx, 421).await?;
             return Ok(true);
         };
         // A connection is bound to the site it was opened for: a certificate covering
         // several sites must not let one site's connection reach another.
         if sni(session).is_some_and(|name| sites.find(name.as_bytes()) != Some(index)) {
             ctx.class = RouteClass::Local;
-            session.respond_error(421).await?;
+            respond_error(session, ctx, 421).await?;
             return Ok(true);
         }
         if !to_origin_form(session.req_header_mut())? {
             ctx.class = RouteClass::Local;
-            session.respond_error(400).await?;
+            respond_error(session, ctx, 400).await?;
             return Ok(true);
         }
         ctx.sites = Some(Arc::clone(&sites));
@@ -502,12 +522,12 @@ impl ProxyHttp for Relay {
         };
         if path == HEALTH_PATH {
             ctx.class = RouteClass::Local;
-            respond_local(session, 200, b"ok\n").await?;
+            respond_local(session, ctx, 200, b"ok\n").await?;
             return Ok(true);
         }
         if site.policy.block.blocks(path) {
             ctx.class = RouteClass::Local;
-            respond_local(session, 404, b"").await?;
+            respond_local(session, ctx, 404, b"").await?;
             return Ok(true);
         }
         ctx.class = route::classify(path);
@@ -525,7 +545,7 @@ impl ProxyHttp for Relay {
             match mode {
                 ServerDomains::Block => {
                     ctx.class = RouteClass::Local;
-                    respond_local(session, 404, b"").await?;
+                    respond_local(session, ctx, 404, b"").await?;
                     return Ok(true);
                 }
                 ServerDomains::Pass => None,
@@ -707,6 +727,7 @@ impl ProxyHttp for Relay {
     ) -> Result<()> {
         let site_host = ctx.site()?.host.clone();
         headers::scrub_response(upstream_response, ctx.target_host()?, &site_host)?;
+        headers::stamp(upstream_response, ctx.rid, ctx.start)?;
         if ctx
             .hop
             .as_ref()
@@ -860,7 +881,7 @@ impl ProxyHttp for Relay {
             },
         };
         if code > 0 && session.response_written().is_none() {
-            let _ = session.respond_error(code).await;
+            let _ = respond_error(session, ctx, code).await;
         }
         FailToProxy {
             error_code: code,

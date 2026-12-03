@@ -1,6 +1,6 @@
 //! Media streams: a stalled or broken upstream body continues from another request.
 
-use piano_e2e::client::{Proto, client, connect};
+use piano_e2e::client::{Proto, client, connect, stamp};
 use piano_e2e::origin::{Origin, STREAM_HOST, pattern_byte};
 use piano_e2e::pki::Ca;
 use piano_e2e::relay::{ACCESS_LOG, Relay, RelaySetup};
@@ -28,6 +28,8 @@ async fn world() -> World {
 
 struct Got {
     status: u16,
+    /// The relay's request id.
+    id: String,
     content_range: Option<String>,
     /// The body, or the error that cut it short.
     body: Result<Vec<u8>, String>,
@@ -44,6 +46,7 @@ impl World {
         let started = Instant::now();
         let res = req.send().await.unwrap();
         let status = res.status().as_u16();
+        let (id, _) = stamp(res.headers());
         let content_range = res
             .headers()
             .get("content-range")
@@ -55,6 +58,7 @@ impl World {
             .map_err(|e| format!("{e:?}"));
         Got {
             status,
+            id,
             content_range,
             body,
             took: started.elapsed(),
@@ -158,7 +162,9 @@ async fn a_resume_goes_to_the_remembered_target() {
         [(0, 302, false), (0, 206, false), (1, 206, true)]
     );
     // Only the resume went to memory; the head came from the walk.
-    assert_eq!(w.relay.access_lines(ACCESS_LOG, 1).await[0]["memo"], false);
+    let line = &w.relay.access_lines(ACCESS_LOG, 1).await[0];
+    assert_eq!(line["memo"], false);
+    assert_eq!(line["rid"], got.id.as_str());
 }
 
 /// `(src, status, memo)` of each upstream attempt in an access log line.
@@ -335,6 +341,7 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
             .unwrap();
         assert_eq!(res.status(), 302, "{method}");
         let h = res.headers();
+        stamp(h);
         assert_eq!(h["location"], file.as_str(), "{method}");
         if method == reqwest::Method::GET {
             assert_eq!(h["content-length"], "0");

@@ -135,3 +135,26 @@ async fn read_response_unbounded(io: &mut (impl AsyncRead + Unpin)) -> (String, 
     assert_eq!(body.len(), len, "bytes beyond the body");
     (head, body)
 }
+
+/// The relay's stamp on a response: its request id, and the milliseconds of its
+/// `relay` entry in `Server-Timing`. Panics when either is missing or malformed.
+pub fn stamp(h: &reqwest::header::HeaderMap) -> (String, f64) {
+    let id = h
+        .get("x-request-id")
+        .expect("x-request-id")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "request id {id:?}"
+    );
+    let ms = h
+        .get_all("server-timing")
+        .iter()
+        .filter_map(|v| v.to_str().ok()?.strip_prefix("relay;dur="))
+        .map(|d| d.parse::<f64>().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ms.len(), 1, "server-timing {h:?}");
+    (id, ms[0])
+}

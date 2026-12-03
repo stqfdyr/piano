@@ -463,6 +463,7 @@ async fn respond_status(
         resp.insert_header(RETRY_AFTER, d.as_secs().saturating_add(1))?;
     }
     headers::add_hsts(&mut resp)?;
+    headers::stamp(&mut resp, ctx.rid, ctx.start)?;
     ctx.ttfb = ctx.start.map(|t| t.elapsed());
     session
         .write_response_header(Box::new(resp), true)
