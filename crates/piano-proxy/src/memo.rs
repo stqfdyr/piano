@@ -26,11 +26,6 @@ use std::time::{Duration, Instant};
 /// the chain walked again at once.
 pub(crate) const TTL: Duration = Duration::from_secs(45 * 60);
 
-/// How long a remembered target is handed to a client that reads from it itself. The
-/// relay cannot ask again when such a target fails, and a player may reconnect to the
-/// URL it was given rather than to the site, so the URL should keep most of its hour.
-pub(crate) const HANDOFF_TTL: Duration = Duration::from_secs(15 * 60);
-
 /// Targets remembered at once: a household plays a few files at a time.
 const MAX: usize = 512;
 
@@ -104,19 +99,13 @@ pub(crate) fn key(site: &str, start: Option<&Hop>, req: &RequestHeader) -> Optio
 }
 
 impl Redirects {
-    /// The target remembered for `key` and how long ago, if it is recent and was found
-    /// with `sites`.
-    pub(crate) fn get(
-        &self,
-        key: &[u8],
-        sites: &Arc<Sites>,
-        now: Instant,
-    ) -> Option<(Hop, Duration)> {
+    /// The target remembered for `key`, if it is recent and was found with `sites`.
+    pub(crate) fn get(&self, key: &[u8], sites: &Arc<Sites>, now: Instant) -> Option<Hop> {
         let mut map = self.lock();
         let e = map.get(key)?;
         let age = now.saturating_duration_since(e.at);
         if age < TTL && Weak::ptr_eq(&e.sites, &Arc::downgrade(sites)) {
-            return Some((e.target.clone(), age));
+            return Some(e.target.clone());
         }
         map.remove(key);
         None
@@ -193,9 +182,8 @@ mod tests {
         let k = key("a", None, &req("/v/1?api_key=x", &[])).unwrap();
         assert!(r.get(&k, &s, t0).is_none());
         r.put(k.clone(), hop("/f/1"), &s, t0);
-        let (got, age) = r.get(&k, &s, t0 + TTL - Duration::from_secs(1)).unwrap();
+        let got = r.get(&k, &s, t0 + TTL - Duration::from_secs(1)).unwrap();
         assert_eq!(got.target.path, b"/f/1");
-        assert_eq!(age, TTL - Duration::from_secs(1));
         assert!(r.get(&k, &sites(), t0).is_none(), "another site table");
         r.put(k.clone(), hop("/f/1"), &s, t0);
         assert!(r.get(&k, &s, t0 + TTL).is_none(), "expired");
