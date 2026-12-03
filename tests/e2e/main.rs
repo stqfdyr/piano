@@ -13,6 +13,7 @@ mod limits;
 mod log;
 mod media;
 mod probe;
+mod report;
 mod retry;
 mod rewrite;
 mod routing;
