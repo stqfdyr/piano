@@ -10,6 +10,8 @@ use thiserror::Error;
 pub const PATH: &str = "/__piano/report";
 /// Longest report body; a report is a few short fields.
 pub const MAX_BODY: usize = 1024;
+/// Longest wait for a report body: a few hundred bytes are not slow to send.
+pub const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 const MAX_MS: u64 = 86_400_000;
 const MAX_POS: u64 = 7 * 86_400;
@@ -21,8 +23,9 @@ const FLAGS: [&str; 3] = ["seeked", "paused", "gave_up"];
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ReportError {
-    #[error("not a report object: {0}")]
-    Json(String),
+    /// The serde text is not kept: it quotes what the client sent.
+    #[error("not a report object")]
+    Json,
     #[error("{0} is missing")]
     Missing(&'static str),
     #[error("{0} is not valid")]
@@ -36,10 +39,11 @@ struct Posted {
     kind: String,
     rid: String,
     item: Option<String>,
-    ms: Option<u64>,
-    pos: Option<u64>,
+    /// Numbers may come with a fraction (player clocks are floats); they are rounded.
+    ms: Option<f64>,
+    pos: Option<f64>,
     cause: Option<String>,
-    kbps: Option<u64>,
+    kbps: Option<f64>,
     #[serde(default)]
     flags: Vec<String>,
     why: Option<String>,
@@ -77,7 +81,7 @@ impl Report {
 /// Checks a posted body. Members a kind does not use are dropped; those it needs must be
 /// there: `ms` for `start` and `stall`, `cause` for `stall`, `why` for `fail`.
 pub fn parse(body: &[u8]) -> Result<Report, ReportError> {
-    let p: Posted = serde_json::from_slice(body).map_err(|e| ReportError::Json(e.to_string()))?;
+    let p: Posted = serde_json::from_slice(body).map_err(|_| ReportError::Json)?;
     if p.v == 0 || p.v > MAX_VERSION {
         return Err(ReportError::Invalid("v"));
     }
@@ -97,23 +101,33 @@ pub fn parse(body: &[u8]) -> Result<Report, ReportError> {
         rid: p.rid.to_ascii_lowercase(),
         item,
         ms: None,
-        pos: p.pos.map(|n| n.min(MAX_POS)),
+        pos: p.pos.map(|n| count(n, MAX_POS, "pos")).transpose()?,
         cause: None,
         kbps: None,
         flags: Vec::new(),
         why: None,
     };
     match kind {
-        "start" => r.ms = Some(p.ms.ok_or(ReportError::Missing("ms"))?.min(MAX_MS)),
+        "start" => {
+            r.ms = Some(count(
+                p.ms.ok_or(ReportError::Missing("ms"))?,
+                MAX_MS,
+                "ms",
+            )?)
+        }
         "stall" => {
-            r.ms = Some(p.ms.ok_or(ReportError::Missing("ms"))?.min(MAX_MS));
+            r.ms = Some(count(
+                p.ms.ok_or(ReportError::Missing("ms"))?,
+                MAX_MS,
+                "ms",
+            )?);
             r.cause = Some(match p.cause.as_deref() {
                 Some("buffer") => "buffer",
                 Some("seek") => "seek",
                 Some(_) => return Err(ReportError::Invalid("cause")),
                 None => return Err(ReportError::Missing("cause")),
             });
-            r.kbps = p.kbps.map(|n| n.min(MAX_KBPS));
+            r.kbps = p.kbps.map(|n| count(n, MAX_KBPS, "kbps")).transpose()?;
             for f in &p.flags {
                 let known = FLAGS
                     .iter()
@@ -130,6 +144,15 @@ pub fn parse(body: &[u8]) -> Result<Report, ReportError> {
         }
     }
     Ok(r)
+}
+
+/// A non-negative number, rounded and capped at `max`.
+fn count(n: f64, max: u64, field: &'static str) -> Result<u64, ReportError> {
+    if !n.is_finite() || n < 0.0 {
+        return Err(ReportError::Invalid(field));
+    }
+    // Saturating: anything past u64 is past `max` too.
+    Ok((n.round() as u64).min(max))
 }
 
 /// `s` when it is 1 to `max` bytes of visible ASCII or spaces.
@@ -183,10 +206,22 @@ mod tests {
 
     #[test]
     fn numbers_are_capped() {
-        let r = parse(format!(r#"{{"v":1,"kind":"stall","rid":"{RID}","ms":99999999999,"pos":99999999999,"cause":"seek","kbps":99999999999}}"#).as_bytes()).unwrap();
+        let r = parse(format!(r#"{{"v":1,"kind":"stall","rid":"{RID}","ms":99999999999,"pos":1e300,"cause":"seek","kbps":99999999999}}"#).as_bytes()).unwrap();
         assert_eq!(
             (r.ms, r.pos, r.kbps),
             (Some(MAX_MS), Some(MAX_POS), Some(MAX_KBPS))
+        );
+        let r = parse(
+            format!(
+                r#"{{"v":1,"kind":"stall","rid":"{RID}","ms":6200.4,"pos":1234.56,"cause":"seek"}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            (r.ms, r.pos),
+            (Some(6200), Some(1235)),
+            "fractions are rounded"
         );
     }
 
@@ -234,6 +269,14 @@ mod tests {
             (
                 r#"{"v":1,"kind":"start","rid":"6b10c8dd0000000d","ms":1,"item":""}"#,
                 "item is not",
+            ),
+            (
+                r#"{"v":1,"kind":"start","rid":"6b10c8dd0000000d","ms":-1}"#,
+                "ms is not",
+            ),
+            (
+                r#"{"v":"secret text","kind":"start","rid":"6b10c8dd0000000d","ms":1}"#,
+                "not a report object",
             ),
         ];
         for (body, want) in cases {

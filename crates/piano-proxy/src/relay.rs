@@ -283,10 +283,16 @@ fn sni(session: &Session) -> Option<&str> {
 
 /// Answers a client's playback report: 204 and the report in the access log line, 400
 /// for one that does not check out, 413 past [`report::MAX_BODY`] and 405 for other
-/// methods (both closing the connection, whose body is left unread).
+/// methods and 408 for a body slower than [`report::READ_TIMEOUT`] (these three close the
+/// connection, whose body is left unread).
 async fn receive_report(session: &mut Session, ctx: &mut Ctx) -> Result<()> {
     if session.req_header().method != Method::POST {
-        return respond_error(session, ctx, 405).await;
+        let mut resp = error_head(ctx, 405)?;
+        resp.insert_header(http::header::ALLOW, "POST")?;
+        return session
+            .as_downstream_mut()
+            .write_error_response(resp, Bytes::new())
+            .await;
     }
     let declared = session
         .req_header()
@@ -297,12 +303,21 @@ async fn receive_report(session: &mut Session, ctx: &mut Ctx) -> Result<()> {
         return respond_error(session, ctx, 413).await;
     }
     let mut body = Vec::with_capacity(declared.unwrap_or(256));
-    while let Some(chunk) = session.read_request_body().await? {
-        if body.len() + chunk.len() > report::MAX_BODY {
-            return respond_error(session, ctx, 413).await;
+    let read = tokio::time::timeout(report::READ_TIMEOUT, async {
+        while let Some(chunk) = session.read_request_body().await? {
+            if body.len() + chunk.len() > report::MAX_BODY {
+                return Ok(false);
+            }
+            body.extend_from_slice(&chunk);
         }
-        body.extend_from_slice(&chunk);
-    }
+        Ok::<_, Box<Error>>(true)
+    })
+    .await;
+    match read {
+        Err(_) => return respond_error(session, ctx, 408).await,
+        Ok(Ok(false)) => return respond_error(session, ctx, 413).await,
+        Ok(r) => r?,
+    };
     match report::parse(&body) {
         Ok(r) => {
             ctx.report = Some(Box::new(r));
@@ -348,15 +363,21 @@ async fn respond_local(
 /// certificate covers but no site serves (a browser reusing a connection for it), and
 /// the relay must not set that name's transport policy.
 async fn respond_error(session: &mut Session, ctx: &Ctx, code: u16) -> Result<()> {
+    let resp = error_head(ctx, code)?;
+    session
+        .as_downstream_mut()
+        .write_error_response(resp, Bytes::new())
+        .await
+}
+
+/// The head of [`respond_error`]'s page.
+fn error_head(ctx: &Ctx, code: u16) -> Result<ResponseHeader> {
     let mut resp = gen_error_response(code);
     if code != 421 {
         headers::add_hsts(&mut resp)?;
     }
     headers::stamp(&mut resp, ctx.rid, ctx.start)?;
-    session
-        .as_downstream_mut()
-        .write_error_response(resp, Bytes::new())
-        .await
+    Ok(resp)
 }
 
 fn is_json(resp: &ResponseHeader) -> bool {
@@ -558,6 +579,12 @@ impl ProxyHttp for Relay {
         let site = ctx.site()?;
         let server_domains = site.policy.server_domains;
 
+        // Asked of the relay itself, never of a mounted host.
+        if session.req_header().uri.path() == report::PATH {
+            ctx.class = RouteClass::Local;
+            receive_report(session, ctx).await?;
+            return Ok(true);
+        }
         let path = session.req_header().uri.path();
         // A mounted prefix names another host of the upstream service; the rest of the
         // path is what that host serves, so it is also what routing looks at.
@@ -575,11 +602,6 @@ impl ProxyHttp for Relay {
         if path == HEALTH_PATH {
             ctx.class = RouteClass::Local;
             respond_local(session, ctx, 200, b"ok\n").await?;
-            return Ok(true);
-        }
-        if path == report::PATH {
-            ctx.class = RouteClass::Local;
-            receive_report(session, ctx).await?;
             return Ok(true);
         }
         if site.policy.block.blocks(path) {

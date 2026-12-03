@@ -120,6 +120,7 @@ async fn oversized_and_misdirected_reports_are_refused() {
         .await
         .unwrap();
     assert_eq!(get.status(), 405);
+    assert_eq!(get.headers()["allow"], "POST");
     // No declared length: refused once what arrived passes the limit.
     let mut io = connect(w.ca.cert_der(), SITE_HOST, w.relay.addr, Proto::H1).await;
     let chunk = "x".repeat(600);

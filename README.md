@@ -193,7 +193,8 @@ level  = "info"                        # error | warn | info | debug | trace
   "pos":1234,"cause":"buffer","kbps":180,"flags":["paused"]}` (`kind` is `start` with
   `ms` to first frame, `stall` with `ms` and `cause` `buffer` or `seek`, or `fail` with
   a short `why`). The relay answers 204 itself and writes the checked report into that
-  request's access log line as `report`; nothing is forwarded upstream.
+  request's access log line as `report`; nothing is forwarded upstream. Reports are not
+  authenticated: any client the relay admits can send one, naming any request id.
 - Credentials are always removed: values of parameters and headers named `api_key`,
   `apikey` or ending in `token` or `authorization` become `REDACTED` in both logs,
   including the request headers printed at the `debug` level.
