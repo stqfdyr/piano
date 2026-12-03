@@ -55,6 +55,14 @@ impl JsonLine {
         self
     }
 
+    /// A member whose value is already JSON, written as is: only for values a serializer
+    /// produced from checked data.
+    pub fn raw(&mut self, k: &str, json: &str) -> &mut Self {
+        self.key(k);
+        self.buf.push_str(json);
+        self
+    }
+
     pub fn null(&mut self, k: &str) -> &mut Self {
         self.key(k);
         self.buf.push_str("null");

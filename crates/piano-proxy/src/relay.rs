@@ -7,6 +7,7 @@ use crate::media;
 use crate::reach::{
     self, AttemptLog, CONNECT_RETRIES, Hop, REFUSED, Reach, clip, is_connect_failure, proto_of,
 };
+use crate::report;
 use crate::rewrite::MAX_BODY;
 use crate::route::{self, HEALTH_PATH, RouteClass};
 use crate::{Site, Sites, Stop, TERMINATED};
@@ -128,6 +129,8 @@ pub struct Ctx {
     /// The time to first byte was counted when the head went out, by the media engine,
     /// so that a stream lasting hours shows in the percentiles at once.
     pub(crate) ttfb_counted: bool,
+    /// A client's playback report, once checked; boxed, as few requests carry one.
+    pub(crate) report: Option<Box<report::Report>>,
 }
 
 impl Ctx {
@@ -278,8 +281,42 @@ fn sni(session: &Session) -> Option<&str> {
     conn(session)?.sni.as_deref()
 }
 
-/// Answers locally with a small text body. Unlike [`respond_error`], the connection
-/// stays open for further requests.
+/// Answers a client's playback report: 204 and the report in the access log line, 400
+/// for one that does not check out, 413 past [`report::MAX_BODY`] and 405 for other
+/// methods (both closing the connection, whose body is left unread).
+async fn receive_report(session: &mut Session, ctx: &mut Ctx) -> Result<()> {
+    if session.req_header().method != Method::POST {
+        return respond_error(session, ctx, 405).await;
+    }
+    let declared = session
+        .req_header()
+        .headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.trim().parse::<usize>().ok());
+    if declared.is_some_and(|n| n > report::MAX_BODY) {
+        return respond_error(session, ctx, 413).await;
+    }
+    let mut body = Vec::with_capacity(declared.unwrap_or(256));
+    while let Some(chunk) = session.read_request_body().await? {
+        if body.len() + chunk.len() > report::MAX_BODY {
+            return respond_error(session, ctx, 413).await;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    match report::parse(&body) {
+        Ok(r) => {
+            ctx.report = Some(Box::new(r));
+            respond_local(session, ctx, 204, b"").await
+        }
+        Err(e) => {
+            log::warn!("report refused: {e} rid={}", ctx.rid);
+            respond_local(session, ctx, 400, b"").await
+        }
+    }
+}
+
+/// Answers locally with a small text body (none for 204). Unlike [`respond_error`], the
+/// connection stays open for further requests.
 async fn respond_local(
     session: &mut Session,
     ctx: &Ctx,
@@ -287,11 +324,18 @@ async fn respond_local(
     body: &'static [u8],
 ) -> Result<()> {
     let mut resp = ResponseHeader::build(status, Some(3))?;
-    resp.insert_header(CONTENT_TYPE, "text/plain")?;
-    resp.insert_header(CONTENT_LENGTH, body.len())?;
+    // A 204 has neither a body nor its length (RFC 9110 §8.6).
+    let empty = status == 204;
+    if !empty {
+        resp.insert_header(CONTENT_TYPE, "text/plain")?;
+        resp.insert_header(CONTENT_LENGTH, body.len())?;
+    }
     resp.insert_header(CACHE_CONTROL, "no-store")?;
     headers::add_hsts(&mut resp)?;
     headers::stamp(&mut resp, ctx.rid, ctx.start)?;
+    if empty {
+        return session.write_response_header(Box::new(resp), true).await;
+    }
     session.write_response_header(Box::new(resp), false).await?;
     session
         .write_response_body(Some(Bytes::from_static(body)), true)
@@ -470,6 +514,10 @@ fn access_line(session: &Session, e: Option<&Error>, end: End, ctx: &Ctx) -> Str
     opt_str(&mut j, "range", logged_range(req).as_deref());
     let ray = ctx.cf_ray.as_ref().and_then(|v| v.to_str().ok());
     opt_str(&mut j, "cf_ray", ray);
+    match &ctx.report {
+        Some(r) => j.raw("report", &r.json()),
+        None => j.null("report"),
+    };
     j.finish()
 }
 
@@ -527,6 +575,11 @@ impl ProxyHttp for Relay {
         if path == HEALTH_PATH {
             ctx.class = RouteClass::Local;
             respond_local(session, ctx, 200, b"ok\n").await?;
+            return Ok(true);
+        }
+        if path == report::PATH {
+            ctx.class = RouteClass::Local;
+            receive_report(session, ctx).await?;
             return Ok(true);
         }
         if site.policy.block.blocks(path) {

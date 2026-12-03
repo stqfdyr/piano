@@ -9,6 +9,7 @@ mod media;
 mod memo;
 mod reach;
 mod relay;
+pub mod report;
 pub mod rewrite;
 pub mod route;
 mod sites;
