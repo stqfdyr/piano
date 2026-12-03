@@ -9,9 +9,9 @@
 //! signatures that expire, unless the same target led somewhere in the last minutes
 //! ([`memo`]): then it goes there, and walks the chain again if that fails. A redirect to a
 //! host of the site's `handoff` list goes back to the client instead, which reads the
-//! file from that host itself; a remembered one is handed out without asking. A body that
-//! is not resumable is relayed as it comes: no further requests, and an upstream
-//! failure ends it.
+//! file from that host itself; such a redirect is never remembered (see [`hand_off`]).
+//! A body that is not resumable is relayed as it comes: no further requests, and an
+//! upstream failure ends it.
 
 use crate::follow::{self, Target, TargetKind};
 use crate::memo;
@@ -72,8 +72,7 @@ pub(crate) struct MediaLog {
     pub starved: Duration,
     /// Time spent handing bytes to the client: a full player buffer or a slow link.
     pub blocked: Duration,
-    /// The response came from a remembered redirect target, or one was handed to the
-    /// client.
+    /// The response came from a remembered redirect target.
     pub memo: bool,
 }
 
@@ -306,9 +305,8 @@ enum Msg {
     /// The final response head of a request, the host that sent it, and whether the
     /// request went to a remembered redirect target.
     Head(Box<ResponseHeader>, String, bool),
-    /// A redirect for the client to the host named, which it reads from itself; whether
-    /// the target came from memory.
-    Handoff(Box<ResponseHeader>, String, bool),
+    /// A redirect for the client to the host named, which it reads from itself.
+    Handoff(Box<ResponseHeader>, String),
     Data(Bytes),
     /// The body is complete.
     Done,
@@ -379,8 +377,7 @@ struct Engine {
     rid: Id,
     /// The client went away; before the head, it gave up waiting.
     client_left: bool,
-    /// The head sent to the client, or the redirect handed to it, came from a remembered
-    /// redirect target.
+    /// The head sent to the client came from a remembered redirect target.
     from_memo: bool,
     /// The process stopped the stream.
     stopped: bool,
@@ -529,7 +526,7 @@ impl Engine {
                 }
                 Ok(false)
             }
-            Msg::Handoff(resp, host, remembered) => {
+            Msg::Handoff(resp, host) => {
                 self.sources.swap_remove(i);
                 if self.head_sent {
                     // Only a stream's first request hands off; anything else is a bug.
@@ -539,7 +536,6 @@ impl Engine {
                     ));
                     return Ok(false);
                 }
-                self.from_memo = remembered;
                 self.send_head(session, ctx, resp, &host, false).await?;
                 ctx.handoff = Some(host);
                 until_stop(&mut self.stop, finish(session)).await?;
@@ -816,17 +812,13 @@ async fn attempts(
     // Only the first request may send the client elsewhere: later ones continue a body
     // the client is already reading from the relay.
     let handing = |h: &Hop| id == 0 && site.policy.follow.hands_off(&h.target.host);
+    // A target on a handoff host is only ever remembered by a later request, which reads
+    // it itself; handed to the client it would go out unchecked.
     let remembered = spec
         .memo
         .as_deref()
         .and_then(|k| spec.reach.redirects.get(k, &spec.sites, Instant::now()))
-        .filter(|(h, age)| !handing(h) || *age < memo::HANDOFF_TTL)
-        .map(|(h, _)| h);
-    if let Some(h) = &remembered
-        && handing(h)
-    {
-        return hand_off(id, &h.target, true, tx).await;
-    }
+        .filter(|h| !handing(h));
     // Whether this attempt goes to a remembered target. One that fails is forgotten and
     // the chain walked from the start with attempts of its own.
     let mut at_memo = remembered.is_some();
@@ -980,14 +972,7 @@ async fn attempts(
             held.conn = None;
             tokio::spawn(drain(Arc::clone(&spec.reach), http, peer));
             if handing(&next) {
-                // Not checked: the relay never reads it. The client would get the same
-                // target from the upstream now.
-                if let Some(k) = &spec.memo {
-                    spec.reach
-                        .redirects
-                        .put(k.clone(), next.clone(), &spec.sites, Instant::now());
-                }
-                return hand_off(id, &next.target, false, tx).await;
+                return hand_off(id, &next.target, tx).await;
             }
             hop = Some(next);
             continue;
@@ -1038,13 +1023,11 @@ async fn attempts(
 }
 
 /// Sends the client to `target` with a redirect of its own, for a host it reads from
-/// directly.
-async fn hand_off(
-    id: u32,
-    target: &Target,
-    remembered: bool,
-    tx: &mpsc::Sender<(u32, Msg)>,
-) -> Result<()> {
+/// directly. The target is not remembered: the relay never learns whether the client
+/// could use it, and a signed URL can be revoked before it expires (one upstream keeps a
+/// device's URLs valid only while they are its latest playback or still being read), so
+/// every first request asks the upstream again.
+async fn hand_off(id: u32, target: &Target, tx: &mpsc::Sender<(u32, Msg)>) -> Result<()> {
     let location = target.location().or_err(
         ErrorType::InvalidHTTPHeader,
         "redirect target as a Location",
@@ -1052,12 +1035,9 @@ async fn hand_off(
     let mut resp = ResponseHeader::build(302, Some(2))?;
     resp.insert_header(LOCATION, location)?;
     resp.insert_header(CONTENT_LENGTH, "0")?;
-    tx.send((
-        id,
-        Msg::Handoff(Box::new(resp), target.host.clone(), remembered),
-    ))
-    .await
-    .map_err(|_| abandoned())
+    tx.send((id, Msg::Handoff(Box::new(resp), target.host.clone())))
+        .await
+        .map_err(|_| abandoned())
 }
 
 pub(crate) async fn exchange(http: &mut HttpSession, req: RequestHeader) -> Result<ResponseHeader> {

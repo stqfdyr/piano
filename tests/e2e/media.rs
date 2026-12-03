@@ -348,8 +348,8 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
         }
         assert!(res.bytes().await.unwrap().is_empty());
     }
-    // The second GET came from memory; HEAD is relayed as it is and asks again.
-    assert_eq!(origin.redirects("ho"), 2);
+    // A handed-off target is never remembered: every request asks the upstream.
+    assert_eq!(origin.redirects("ho"), 3);
     assert!(
         origin.seen("ho").is_empty(),
         "the relay never reads the file"
@@ -361,11 +361,11 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
         .iter()
         .map(|l| l["up"].as_array().unwrap().len())
         .collect();
-    assert_eq!(up, [1, 0, 1]);
+    assert_eq!(up, [1, 1, 1]);
     let memo: Vec<_> = lines.iter().map(|l| l["memo"].as_bool()).collect();
     assert_eq!(
         memo,
-        [Some(false), Some(true), None],
+        [Some(false), Some(false), None],
         "HEAD is not a stream"
     );
     // Two ranges are relayed, not taken by the engine, and handed off the same way.
