@@ -111,4 +111,5 @@ sentry = ["dep:sentry"]
 connection_filter = []
 
 [lints.rust]
+deprecated = "allow"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("openssl", "boringssl", "s2n", "openssl_derived", "dial9", "dial9-worker-s3", "dial9-cpu-profiling"))'] }

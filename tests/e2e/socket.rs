@@ -83,6 +83,25 @@ async fn upgrade_relays_bytes_both_ways() {
 }
 
 #[tokio::test]
+async fn concurrent_upgrades_stay_open_after_101() {
+    // Regression for the HTTP/1 upgrade race where a 101 read before the empty
+    // request body's end closed the upgraded tunnel immediately.
+    let w = std::sync::Arc::new(world().await);
+    let mut tasks = tokio::task::JoinSet::new();
+    for i in 0..20u8 {
+        let w = std::sync::Arc::clone(&w);
+        tasks.spawn(async move {
+            let mut io = w.open().await;
+            let payload = [b'a' + (i % 26); 32];
+            echo(&mut io, &payload).await;
+        });
+    }
+    while let Some(res) = tasks.join_next().await {
+        res.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn quiet_socket_outlives_the_upstream_read_timeout() {
     // The test relay's upstream read timeout is 5 s.
     let w = world().await;
