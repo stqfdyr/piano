@@ -4,7 +4,6 @@
 //! added, never substituted. Certificate verification cannot be turned off.
 
 use log::warn;
-use rustls::crypto::ring::default_provider;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 use rustls::{ClientConfig, RootCertStore, version};
@@ -55,7 +54,11 @@ pub fn client_config(extra_roots: &[PathBuf]) -> Result<ClientTls, Error> {
         return Err(Error::NoRoots);
     }
     let roots = Arc::new(roots);
-    let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+    // ring lacks post-quantum key exchange and is deprecated in rustls 0.23.49+;
+    // kept for smaller static musl builds without a C/CMake toolchain dependency.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&version::TLS13, &version::TLS12])?
         .with_root_certificates(Arc::clone(&roots))
         .with_no_client_auth();

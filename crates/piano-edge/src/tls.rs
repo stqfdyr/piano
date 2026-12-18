@@ -10,7 +10,6 @@ use piano_config::Config;
 use piano_telemetry::Id;
 use pingora_core::listeners::TlsAccept;
 use pingora_core::protocols::tls::TlsRef;
-use rustls::crypto::ring::default_provider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert, ResolvesServerCertUsingSni};
@@ -153,7 +152,10 @@ impl SniTable {
     /// Loads the certificate chain `cert` with private key `key` and maps each of
     /// `hosts` to it; fails if it does not cover one of them.
     pub fn from_files(cert: &Path, key: &Path, hosts: &[&str]) -> Result<Self, Error> {
-        let provider = default_provider();
+        // ring lacks post-quantum key exchange and is deprecated in rustls 0.23.49+;
+        // kept for smaller static musl builds without a C/CMake toolchain dependency.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
         let certified = load_certified_key(cert, key, &provider)?;
         let info =
             CertInfo::of(&certified.cert).ok_or_else(|| Error::EmptyChain(cert.to_owned()))?;
@@ -207,7 +209,11 @@ impl ResolvesServerCert for CertStore {
 
 /// Builds the downstream `ServerConfig` around `certs`.
 pub fn server_config(certs: Arc<CertStore>) -> Result<Arc<ServerConfig>, Error> {
-    let mut server = ServerConfig::builder_with_provider(Arc::new(default_provider()))
+    // ring lacks post-quantum key exchange and is deprecated in rustls 0.23.49+;
+    // kept for smaller static musl builds without a C/CMake toolchain dependency.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut server = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&version::TLS13, &version::TLS12])?
         .with_no_client_auth()
         .with_cert_resolver(certs);
