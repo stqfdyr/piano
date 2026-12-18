@@ -91,7 +91,7 @@ async fn an_untrusted_certificate_is_not_retried_on_another_address() {
     let l = &w.relay.access_lines(ACCESS_LOG, 1).await[0];
     assert_eq!(l["end"], "connect_failed", "{l}");
     assert_eq!(l["up"].as_array().unwrap().len(), 1, "{l}");
-    assert_eq!(l["up"][0]["error"], "TLSHandshakeFailure", "{l}");
+    assert_eq!(l["up"][0]["error"], "InvalidCert", "{l}");
     assert!(l["err"].as_str().unwrap().contains("UnknownIssuer"), "{l}");
     assert_eq!(w.origin.requests(), 0);
 }
