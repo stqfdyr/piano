@@ -51,8 +51,12 @@ impl World {
              upgrade: websocket\r\nconnection: Upgrade\r\n\
              sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n\r\n"
         );
-        io.write_all(req.as_bytes()).await.unwrap();
-        io.flush().await.unwrap();
+        tokio::time::timeout(IO_TIMEOUT, async {
+            io.write_all(req.as_bytes()).await.unwrap();
+            io.flush().await.unwrap();
+        })
+        .await
+        .expect("upgrade request write timed out");
         let head = read_head(&mut io).await.to_ascii_lowercase();
         assert!(head.starts_with("http/1.1 101"), "{head}");
         assert!(head.contains("upgrade: websocket"), "{head}");
