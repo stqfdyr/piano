@@ -1468,7 +1468,7 @@ dependencies = [
 
 [[package]]
 name = "piano"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -1496,11 +1496,11 @@ dependencies = [
 
 [[package]]
 name = "piano-cache"
-version = "0.7.1"
+version = "0.8.0"
 
 [[package]]
 name = "piano-config"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "regex",
  "serde",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "piano-ctl"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "log",
@@ -1523,7 +1523,7 @@ dependencies = [
 
 [[package]]
 name = "piano-e2e"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "brotli 9.1.6",
@@ -1547,7 +1547,7 @@ dependencies = [
 
 [[package]]
 name = "piano-edge"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -1564,14 +1564,14 @@ dependencies = [
 
 [[package]]
 name = "piano-media"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "piano-proxy"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -1598,7 +1598,7 @@ dependencies = [
 
 [[package]]
 name = "piano-telemetry"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "log",
  "pingora-http",
@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "piano-upstream"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "log",
  "piano-config",
@@ -3018,7 +3018,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.7.1"
+version = "0.8.0"
 
 [[package]]
 name = "yansi"
