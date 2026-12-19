@@ -418,6 +418,79 @@ async fn media_redirects_to_a_handoff_host_go_to_the_client() {
 }
 
 #[tokio::test]
+async fn media_relayed_from_a_host_missing_in_handoff_is_reported() {
+    let ca = Ca::new("piano e2e");
+    let origin = Origin::start(&ca.leaf(&[ORIGIN_HOST, STREAM_HOST])).await;
+    let roots = [ca.cert_pem()];
+    let leaf = ca.leaf(&[SITE_HOST]);
+    let setup = RelaySetup {
+        names: &[STREAM_HOST],
+        site_toml: "handoff = [\"*.example.org\"]",
+        control: true,
+        ..RelaySetup::new(&leaf, &roots, origin.addr.port())
+    };
+    let relay = Relay::start(&setup);
+    let c = client(ca.cert_der(), SITE_HOST, relay.addr, Proto::H2);
+    let direct = format!(
+        "https://{SITE_HOST}:{}/videos/hm/original.mkv?len=1000",
+        relay.addr.port()
+    );
+    let redirected = format!("{direct}&redirect={STREAM_HOST}");
+    // Media the upstream serves itself is no miss. Two ranges are relayed, not taken by
+    // the engine, and a HEAD fetches nothing.
+    for (method, url, range) in [
+        (reqwest::Method::GET, &direct, "bytes=0-"),
+        (reqwest::Method::GET, &redirected, "bytes=0-"),
+        (reqwest::Method::GET, &redirected, "bytes=0-1,4-5"),
+        (reqwest::Method::HEAD, &redirected, "bytes=0-"),
+    ] {
+        let res = c
+            .request(method, url)
+            .header("range", range)
+            .send()
+            .await
+            .unwrap();
+        // The origin refuses two ranges; it is still the relay that asked.
+        assert_ne!(res.status(), 302, "{range}");
+        assert!(!res.status().is_server_error(), "{range}: {}", res.status());
+        res.bytes().await.unwrap();
+    }
+    // The plain proxy counts a request when it ends.
+    relay.access_lines(ACCESS_LOG, 4).await;
+    let status = async || {
+        let socket = relay.control_socket();
+        tokio::task::spawn_blocking(move || {
+            piano_ctl::call(&socket, "status", Duration::from_secs(5))
+        })
+        .await
+        .unwrap()
+        .unwrap()
+    };
+    let missed = |s: &serde_json::Value| {
+        s["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "handoff_missed")
+    };
+    let s = status().await;
+    assert_eq!(s["sites"][0]["total"]["handoff_missed"], 2, "{s}");
+    assert_eq!(s["sites"][0]["handoff_missed_host"], STREAM_HOST, "{s}");
+    assert!(missed(&s), "{s}");
+
+    // Listing the host settles it at once, not when the hour is over.
+    let handing = format!("handoff = [\"{STREAM_HOST}\"]");
+    relay
+        .reload(&RelaySetup {
+            site_toml: &handing,
+            ..setup
+        })
+        .unwrap();
+    let s = status().await;
+    assert!(!missed(&s), "{s}");
+}
+
+#[tokio::test]
 async fn a_changed_file_is_not_spliced_together() {
     let w = world().await;
     let path = format!("/videos/changed/stream.mkv?len={LEN}&plan=c100000,ev2");

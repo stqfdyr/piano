@@ -191,6 +191,16 @@ impl FollowRules {
     pub fn hands_off(&self, host: &str) -> bool {
         self.handoff.iter().any(|p| host_matches(p, host))
     }
+
+    /// Whether media relayed from `host` (lowercase) was probably meant to be handed off:
+    /// the site hands media off, but not from this host. With a `follow` list every host
+    /// relayed from was named on purpose.
+    pub fn misses_handoff(&self, host: &str) -> bool {
+        !self.handoff.is_empty()
+            && self.follow.is_empty()
+            && self.kind(host) == Some(TargetKind::Follow)
+            && !self.hands_off(host)
+    }
 }
 
 #[cfg(test)]
@@ -335,7 +345,13 @@ mod tests {
             rules.kind("fw1csvwe.files.example.net"),
             Some(TargetKind::Follow)
         );
-        assert_eq!(rules.kind("a.b.files.example.net"), None);
+        assert_eq!(
+            rules.kind("a.b.files.example.net"),
+            Some(TargetKind::Follow)
+        );
+        assert_eq!(rules.kind("files.example.net"), None);
+        assert!(rules.hands_off("a.b.cdn.example.net"));
+        assert!(!rules.misses_handoff("vod1.example.net"), "named in follow");
         assert_eq!(rules.kind("evil.example.net"), None);
         let open = FollowRules {
             follow: Vec::new(),
@@ -343,5 +359,13 @@ mod tests {
         };
         assert_eq!(open.kind("emby2.example.net"), Some(TargetKind::Upstream));
         assert_eq!(open.kind("any.example.org"), Some(TargetKind::Follow));
+        assert!(open.misses_handoff("any.example.org"));
+        for host in [
+            "a.b.cdn.example.net",
+            "emby.example.net",
+            "emby2.example.net",
+        ] {
+            assert!(!open.misses_handoff(host), "{host}");
+        }
     }
 }

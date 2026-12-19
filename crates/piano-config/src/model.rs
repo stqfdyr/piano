@@ -270,14 +270,15 @@ pub struct Site {
     #[serde(default)]
     pub aliases: Vec<String>,
     /// Limits which hosts redirects are followed to: exact names, or `*.<domain>` for
-    /// exactly one more label. Empty, the default, follows any host that resolves to
+    /// every name below the domain. Empty, the default, follows any host that resolves to
     /// public addresses; the upstream decides where its media lives.
     #[serde(default)]
     pub follow: Vec<String>,
     /// Hosts the client is sent to instead of the relay fetching from them: a media
     /// redirect to one of them goes back to the client, which then reads the file from
     /// that host directly. Same patterns as `follow`. Empty, the default, follows every
-    /// redirect inside the relay.
+    /// redirect inside the relay. Media relayed from a host missing here is reported by
+    /// `piano status`, unless `follow` names the hosts to relay from.
     #[serde(default)]
     pub handoff: Vec<String>,
     /// Path prefixes answered with 404 instead of being relayed. Matching ignores ASCII

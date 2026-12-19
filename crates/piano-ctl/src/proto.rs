@@ -167,6 +167,10 @@ pub struct SiteStatus {
     /// `media`. Every key is present.
     #[serde(default)]
     pub ttfb: BTreeMap<String, Latency>,
+    /// The host of the latest `handoff_missed` request, while the running configuration
+    /// still misses it.
+    #[serde(default)]
+    pub handoff_missed_host: Option<String>,
 }
 
 /// Percentiles of the time to first byte.
@@ -212,6 +216,9 @@ pub struct Counts {
     /// Media GETs that got a response head, a redirect handed to the client included.
     #[serde(default)]
     pub media_answered: u64,
+    /// Those of `media_answered` relayed from a host the site's `handoff` list misses.
+    #[serde(default)]
+    pub handoff_missed: u64,
 }
 
 impl Counts {

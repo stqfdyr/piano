@@ -1012,6 +1012,11 @@ impl ProxyHttp for Relay {
         {
             if kind == Ttfb::Media {
                 counters.record_media_answered();
+                if ctx.handoff.is_none()
+                    && let (Ok(site), Ok(host)) = (ctx.site(), ctx.target_host())
+                {
+                    site.media_relayed_from(host);
+                }
             }
             // A redirect handed to the client is not the media's first byte, as in the
             // engine.

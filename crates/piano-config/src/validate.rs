@@ -224,14 +224,15 @@ fn overlaps(a: SocketAddr, b: SocketAddr) -> bool {
     a.port() == b.port() && (x == y || covers(x, y) || covers(y, x))
 }
 
-/// Whether follow entry `pattern` (a name or `*.<domain>`) matches lowercase `host`.
-/// The wildcard stands for exactly one label.
+/// Whether follow or handoff entry `pattern` (a name or `*.<domain>`) matches lowercase
+/// `host`. The wildcard covers every name below the domain, however deep, but not the
+/// domain itself: storage services put a region or bucket in labels of their own.
 pub fn host_matches(pattern: &str, host: &str) -> bool {
     match pattern.strip_prefix("*.") {
         Some(domain) => host
             .strip_suffix(domain)
             .and_then(|h| h.strip_suffix('.'))
-            .is_some_and(|label| !label.is_empty() && !label.contains('.')),
+            .is_some_and(|below| !below.is_empty()),
         None => pattern == host,
     }
 }
@@ -1004,12 +1005,17 @@ max_connections = 0
         let ok = format!("{MINIMAL}handoff = [\"*.files.example.net\", \"vod.example.net\"]\n");
         assert_eq!(parse(&ok).unwrap().sites[0].handoff.len(), 2);
         for (entry, n) in [
-            ("handoff = [\"*.net\"]", 1),
+            // Too broad, and so over the upstream as well.
+            ("handoff = [\"*.net\"]", 2),
             ("handoff = [\"Vod.example.net\"]", 1),
             // The site's own host: a client sent there comes back to the relay.
             ("handoff = [\"*.example.com\"]", 1),
             // Hosts the relay serves itself.
             ("handoff = [\"*.example.net\"]", 1),
+            (
+                "aliases = [\"a.b.example.org\"]\nhandoff = [\"*.example.org\"]",
+                1,
+            ),
             (
                 "aliases = [\"emby2.example.net\"]\nhandoff = [\"emby2.example.net\"]",
                 1,
@@ -1028,8 +1034,9 @@ max_connections = 0
     fn follow_patterns() {
         assert!(host_matches("*.example.net", "a1.example.net"));
         assert!(!host_matches("*.example.net", "example.net"));
-        assert!(!host_matches("*.example.net", "a.b.example.net"));
+        assert!(host_matches("*.example.net", "a.b.c.example.net"));
         assert!(!host_matches("*.example.net", "aexample.net"));
+        assert!(!host_matches("*.example.net", "a.example.net.example.org"));
         assert!(host_matches("vod.example.net", "vod.example.net"));
         assert!(!host_matches("vod.example.net", "x.vod.example.net"));
 
