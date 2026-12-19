@@ -136,6 +136,13 @@ impl Site {
             counters,
         })
     }
+
+    /// Notes that a media GET was answered with a response relayed from `host`.
+    pub(crate) fn media_relayed_from(&self, host: &str) {
+        if self.policy.follow.misses_handoff(host) {
+            self.counters.record_handoff_missed(host);
+        }
+    }
 }
 
 /// All sites, looked up by the request's host.

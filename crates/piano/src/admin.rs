@@ -271,6 +271,10 @@ impl Admin {
             .map(|s| {
                 let counts = report.sites.iter().find(|r| r.name == s.name);
                 SiteStatus {
+                    handoff_missed_host: s
+                        .counters
+                        .handoff_missed_host()
+                        .filter(|h| s.policy.follow.misses_handoff(h)),
                     ttfb: latencies(counts.map(|c| &c.ttfb_recent)),
                     name: s.name.clone(),
                     host: s.host.clone(),
@@ -407,6 +411,7 @@ fn wire(c: &Counts) -> proto::Counts {
         bytes_fetched: c.fetched.iter().sum(),
         media_gave_up: c.media_gave_up,
         media_answered: c.media_answered,
+        handoff_missed: c.handoff_missed,
     }
 }
 
@@ -598,6 +603,19 @@ fn findings(s: &Status, now: u64) -> Vec<Finding> {
                 Some("the upstream is slow to start these streams; access log lines with attempt > 1 are the player asking again"),
             ));
         }
+        if r.handoff_missed > 0
+            && let Some(host) = &site.handoff_missed_host
+        {
+            out.push(finding(
+                Level::Warn,
+                "handoff_missed",
+                format!(
+                    "{}: {} media requests relayed from hosts not in handoff {hour}, the latest from {host}",
+                    site.name, r.handoff_missed
+                ),
+                Some("add the host or a *.<domain> above it to the site's handoff, then piano reload"),
+            ));
+        }
         let failed: Vec<String> = End::ALL
             .iter()
             .filter(|e| e.is_upstream_failure() && **e != End::RedirectRefused)
@@ -676,6 +694,7 @@ mod tests {
                 upstream: "emby.example.net:443".into(),
                 address: Some("192.0.2.1:443".into()),
                 ttfb: latencies(None),
+                handoff_missed_host: None,
                 traffic: Traffic {
                     total: wire(&Counts::default()),
                     recent: wire(&Counts::default()),
@@ -771,6 +790,22 @@ mod tests {
         let f = findings(&s, 0);
         assert_eq!(f[0].code, "media_gave_up");
         assert!(f[0].message.contains("6 of 18"), "{}", f[0].message);
+    }
+
+    #[test]
+    fn media_relayed_past_the_handoff_list() {
+        let mut s = status();
+        s.sites[0].traffic.recent.handoff_missed = 2;
+        assert!(codes(&s, 0).is_empty(), "the list has been fixed since");
+        s.sites[0].handoff_missed_host = Some("a.b.example.org".into());
+        let f = findings(&s, 0);
+        assert_eq!(
+            (f[0].code.as_str(), f[0].level),
+            ("handoff_missed", Level::Warn)
+        );
+        assert!(f[0].message.contains("a.b.example.org"), "{}", f[0].message);
+        s.sites[0].traffic.recent.handoff_missed = 0;
+        assert!(codes(&s, 0).is_empty(), "long ago");
     }
 
     #[test]

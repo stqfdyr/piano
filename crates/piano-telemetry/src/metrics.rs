@@ -1,8 +1,9 @@
 //! Request and byte counters per site, and how they grew over the last hour.
 //!
 //! Requests add to plain atomic counters when they end; nothing is allocated or locked
-//! on that path. Once a minute a snapshot is kept, so a reader can tell what happened
-//! recently from what happened since start.
+//! on that path, except to note a host missing from a site's `handoff` list. Once a
+//! minute a snapshot is kept, so a reader can tell what happened recently from what
+//! happened since start.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -83,6 +84,8 @@ pub struct SiteCounters {
     ttfb: [Histogram; Ttfb::ALL.len()],
     media_gave_up: AtomicU64,
     media_answered: AtomicU64,
+    handoff_missed: AtomicU64,
+    handoff_missed_host: Mutex<Option<String>>,
 }
 
 /// Time-to-first-byte histograms by [`Ttfb::ALL`] index.
@@ -126,6 +129,26 @@ impl SiteCounters {
         self.media_answered.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Counts a media GET answered from `host`, which the site's `handoff` list misses.
+    pub fn record_handoff_missed(&self, host: &str) {
+        let mut last = self
+            .handoff_missed_host
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if last.as_deref() != Some(host) {
+            *last = Some(host.to_owned());
+        }
+        self.handoff_missed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The host of the latest [`Self::record_handoff_missed`].
+    pub fn handoff_missed_host(&self) -> Option<String> {
+        self.handoff_missed_host
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn ttfb(&self) -> TtfbBuckets {
         self.ttfb.each_ref().map(Histogram::read)
     }
@@ -142,6 +165,7 @@ impl SiteCounters {
             fetched: self.fetched.each_ref().map(load),
             media_gave_up: load(&self.media_gave_up),
             media_answered: load(&self.media_answered),
+            handoff_missed: load(&self.handoff_missed),
         }
     }
 }
@@ -170,6 +194,8 @@ pub struct Counts {
     /// Neither this nor `media_gave_up` counts a GET that failed before its head, or
     /// one the plain proxy relayed whose client left first.
     pub media_answered: u64,
+    /// Those of `media_answered` relayed from a host the site's `handoff` list misses.
+    pub handoff_missed: u64,
 }
 
 impl Counts {
@@ -186,6 +212,7 @@ impl Counts {
             fetched: std::array::from_fn(|i| sub(self.fetched[i], earlier.fetched[i])),
             media_gave_up: sub(self.media_gave_up, earlier.media_gave_up),
             media_answered: sub(self.media_answered, earlier.media_answered),
+            handoff_missed: sub(self.handoff_missed, earlier.handoff_missed),
         }
     }
 

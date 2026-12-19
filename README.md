@@ -61,6 +61,13 @@ upstream = "https://emby.example.net"
   address, write `allow = ["0.0.0.0/0", "::/0"]` (`config check` warns about it).
   IPv4 clients of a dual-stack listener match IPv4 entries. `access.loopback` (default
   `true`) also lets loopback addresses in, which is how `piano probe` reaches the relay.
+- Redirects from the upstream are followed inside the relay. A site's
+  `handoff = ["*.files.example.net"]` sends clients to those hosts for media instead;
+  `follow` limits which hosts are followed at all. Entries are exact names or
+  `*.<domain>`, which covers every name below the domain but not the domain itself.
+  Where both lists match a host, the more specific entry wins.
+  `piano status` warns when a site with `handoff` still relays media from a host it
+  does not list.
 - The certificate must cover every site host. Connections without SNI, or for a host
   that is not a site, are refused during the TLS handshake.
 - Upstreams must be `https://` with a DNS name, and not a site host of this relay on

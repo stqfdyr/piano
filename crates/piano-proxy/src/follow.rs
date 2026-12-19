@@ -187,9 +187,29 @@ impl FollowRules {
 
     /// Whether a media redirect to `host` (lowercase) goes back to the client. The relay
     /// still follows redirects there that are not for media, so such a host counts as
-    /// followed too.
+    /// followed too. A `follow` entry closer to the host than any in `handoff` keeps its
+    /// media in the relay: an exception under a wildcard.
     pub fn hands_off(&self, host: &str) -> bool {
-        self.handoff.iter().any(|p| host_matches(p, host))
+        // Of the entries matching one host, the longer name is the closer one.
+        let closest = |entries: &[String]| {
+            entries
+                .iter()
+                .filter(|p| host_matches(p, host))
+                .map(|p| p.strip_prefix("*.").unwrap_or(p).len())
+                .max()
+        };
+        let handoff = closest(&self.handoff);
+        handoff.is_some() && handoff >= closest(&self.follow)
+    }
+
+    /// Whether media relayed from `host` (lowercase) was probably meant to be handed off:
+    /// the site hands media off, but not from this host. With a `follow` list every host
+    /// relayed from was named on purpose.
+    pub fn misses_handoff(&self, host: &str) -> bool {
+        !self.handoff.is_empty()
+            && self.follow.is_empty()
+            && self.kind(host) == Some(TargetKind::Follow)
+            && !self.hands_off(host)
     }
 }
 
@@ -318,6 +338,32 @@ mod tests {
     }
 
     #[test]
+    fn the_closer_of_follow_and_handoff_wins() {
+        let rules = |follow: &[&str], handoff: &[&str]| FollowRules {
+            upstream: "emby.example.org".into(),
+            follow: follow.iter().map(|s| (*s).to_owned()).collect(),
+            handoff: handoff.iter().map(|s| (*s).to_owned()).collect(),
+            ..FollowRules::default()
+        };
+        let host = "a.eu.example.net";
+        for (follow, handoff, handed) in [
+            ("a.eu.example.net", "*.example.net", false),
+            ("*.eu.example.net", "*.example.net", false),
+            // One label of one letter: the wildcard is as long as the name.
+            ("a.eu.example.net", "*.eu.example.net", false),
+            ("*.example.net", "*.eu.example.net", true),
+            ("*.eu.example.net", "a.eu.example.net", true),
+            ("*.example.net", "*.example.net", true),
+            ("b.eu.example.net", "*.example.net", true),
+        ] {
+            let r = rules(&[follow], &[handoff]);
+            assert_eq!(r.hands_off(host), handed, "{follow} {handoff}");
+            assert_eq!(r.kind(host), Some(TargetKind::Follow), "{follow} {handoff}");
+        }
+        assert!(!rules(&["*.example.net"], &[]).hands_off(host));
+    }
+
+    #[test]
     fn target_kinds() {
         let rules = FollowRules {
             upstream: "emby.example.net".into(),
@@ -335,7 +381,13 @@ mod tests {
             rules.kind("fw1csvwe.files.example.net"),
             Some(TargetKind::Follow)
         );
-        assert_eq!(rules.kind("a.b.files.example.net"), None);
+        assert_eq!(
+            rules.kind("a.b.files.example.net"),
+            Some(TargetKind::Follow)
+        );
+        assert_eq!(rules.kind("files.example.net"), None);
+        assert!(rules.hands_off("a.b.cdn.example.net"));
+        assert!(!rules.misses_handoff("vod1.example.net"), "named in follow");
         assert_eq!(rules.kind("evil.example.net"), None);
         let open = FollowRules {
             follow: Vec::new(),
@@ -343,5 +395,13 @@ mod tests {
         };
         assert_eq!(open.kind("emby2.example.net"), Some(TargetKind::Upstream));
         assert_eq!(open.kind("any.example.org"), Some(TargetKind::Follow));
+        assert!(open.misses_handoff("any.example.org"));
+        for host in [
+            "a.b.cdn.example.net",
+            "emby.example.net",
+            "emby2.example.net",
+        ] {
+            assert!(!open.misses_handoff(host), "{host}");
+        }
     }
 }
