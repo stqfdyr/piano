@@ -277,7 +277,8 @@ pub struct Site {
     /// Hosts the client is sent to instead of the relay fetching from them: a media
     /// redirect to one of them goes back to the client, which then reads the file from
     /// that host directly. Same patterns as `follow`. Empty, the default, follows every
-    /// redirect inside the relay. Media relayed from a host missing here is reported by
+    /// redirect inside the relay. Where both lists match, the entry closer to the host
+    /// wins, `handoff` on a tie. Media relayed from a host missing here is reported by
     /// `piano status`, unless `follow` names the hosts to relay from.
     #[serde(default)]
     pub handoff: Vec<String>,

@@ -187,9 +187,19 @@ impl FollowRules {
 
     /// Whether a media redirect to `host` (lowercase) goes back to the client. The relay
     /// still follows redirects there that are not for media, so such a host counts as
-    /// followed too.
+    /// followed too. A `follow` entry closer to the host than any in `handoff` keeps its
+    /// media in the relay: an exception under a wildcard.
     pub fn hands_off(&self, host: &str) -> bool {
-        self.handoff.iter().any(|p| host_matches(p, host))
+        // Of the entries matching one host, the longer name is the closer one.
+        let closest = |entries: &[String]| {
+            entries
+                .iter()
+                .filter(|p| host_matches(p, host))
+                .map(|p| p.strip_prefix("*.").unwrap_or(p).len())
+                .max()
+        };
+        let handoff = closest(&self.handoff);
+        handoff.is_some() && handoff >= closest(&self.follow)
     }
 
     /// Whether media relayed from `host` (lowercase) was probably meant to be handed off:
@@ -325,6 +335,32 @@ mod tests {
         );
         let t = resolve(b"http://Files.Example.NET:8080/a?b", &base()).unwrap();
         assert_eq!(t.location().unwrap(), "https://files.example.net:8080/a?b");
+    }
+
+    #[test]
+    fn the_closer_of_follow_and_handoff_wins() {
+        let rules = |follow: &[&str], handoff: &[&str]| FollowRules {
+            upstream: "emby.example.org".into(),
+            follow: follow.iter().map(|s| (*s).to_owned()).collect(),
+            handoff: handoff.iter().map(|s| (*s).to_owned()).collect(),
+            ..FollowRules::default()
+        };
+        let host = "a.eu.example.net";
+        for (follow, handoff, handed) in [
+            ("a.eu.example.net", "*.example.net", false),
+            ("*.eu.example.net", "*.example.net", false),
+            // One label of one letter: the wildcard is as long as the name.
+            ("a.eu.example.net", "*.eu.example.net", false),
+            ("*.example.net", "*.eu.example.net", true),
+            ("*.eu.example.net", "a.eu.example.net", true),
+            ("*.example.net", "*.example.net", true),
+            ("b.eu.example.net", "*.example.net", true),
+        ] {
+            let r = rules(&[follow], &[handoff]);
+            assert_eq!(r.hands_off(host), handed, "{follow} {handoff}");
+            assert_eq!(r.kind(host), Some(TargetKind::Follow), "{follow} {handoff}");
+        }
+        assert!(!rules(&["*.example.net"], &[]).hands_off(host));
     }
 
     #[test]

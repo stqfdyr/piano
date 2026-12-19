@@ -595,6 +595,7 @@ impl Probe<'_> {
     async fn round(&mut self, ua: &str) {
         let leaks = self.upstream_names();
         let handoff = FollowRules {
+            follow: self.site.follow.clone(),
             handoff: self.site.handoff.clone(),
             ..FollowRules::default()
         };

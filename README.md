@@ -65,6 +65,7 @@ upstream = "https://emby.example.net"
   `handoff = ["*.files.example.net"]` sends clients to those hosts for media instead;
   `follow` limits which hosts are followed at all. Entries are exact names or
   `*.<domain>`, which covers every name below the domain but not the domain itself.
+  Where both lists match a host, the more specific entry wins.
   `piano status` warns when a site with `handoff` still relays media from a host it
   does not list.
 - The certificate must cover every site host. Connections without SNI, or for a host
