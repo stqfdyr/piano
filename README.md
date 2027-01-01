@@ -31,12 +31,12 @@ Requires Rust 1.100 (pinned in `rust-toolchain.toml`).
 ```sh
 cargo xtask ci     # fmt, clippy, tests, dependency policy (needs cargo-deny)
 cargo xtask dist   # static binary and release archive in target/dist/
-cargo xtask deploy HOST (--release TAG | --local | --rollback) [--instance NAME]
+cargo xtask deploy HOST (--release TAG | --local) [--instance NAME]
                    # install on HOST over ssh, piano upgrade, verify
 ```
 
-`deploy --release` installs a GitHub release (checked as above, needs `gh`);
-`--local` builds with `dist` first.
+`deploy --release` installs a GitHub release (checked as above, needs `gh`), also an
+older one to go back; `--local` builds with `dist` first.
 
 ## Configure
 
@@ -120,7 +120,8 @@ the usual sandboxing (read-only system, private `/tmp`, a system call filter).
   `rc-service piano upgrade`). The new process takes the listening sockets over; the
   old one finishes its media streams, for `server.drain_timeout` at most. The binary
   replaced stays as `/usr/local/bin/piano.prev`: to go back, run the script with
-  `--binary /usr/local/bin/piano.prev` and upgrade again.
+  `--binary /usr/local/bin/piano.prev` and upgrade again. Delete it once the new
+  version works; `cargo xtask deploy` does so itself.
 - **Stop**: `systemctl stop piano` or `rc-service piano stop` run `piano stop`, which
   waits for the daemon and an old process still draining.
 - **Reload**: `systemctl reload piano` or `rc-service piano reload`; a configuration
