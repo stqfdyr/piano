@@ -77,8 +77,17 @@ async fn scans_get_404_without_reaching_the_origin() {
         }
     }
     assert_eq!(w.origin.requests(), 0);
-    get(&w, Proto::H1, "/emby/Artists/.38%20Special").await;
-    assert_eq!(w.origin.requests(), 1, "a name may start with a dot");
+    // Names may look like a scan: a logged-in client and an image request are relayed.
+    for (n, path) in [
+        "/emby/Artists/.38%20Special?api_key=k",
+        "/emby/Artists/.38%20Special/Images/Primary",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        get(&w, Proto::H1, path).await;
+        assert_eq!(w.origin.requests(), n + 1, "{path}");
+    }
 }
 
 /// Sends requests for `hosts` in turn on one connection opened for SITE_HOST and

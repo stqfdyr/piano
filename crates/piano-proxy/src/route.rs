@@ -176,30 +176,13 @@ pub fn is_server_domains(path: &str) -> bool {
     n == 3 && is(s[0], "system") && is(s[1], "ext") && is(s[2], "serverdomains")
 }
 
-/// Collections whose items are addressed by name, which may be anything: `/Artists/.38 Special`.
-const BY_NAME: [&str; 6] = [
-    "artists",
-    "gamegenres",
-    "genres",
-    "musicgenres",
-    "persons",
-    "studios",
-];
-
-/// Whether `path` asks for something no Emby server has but scanners try on every host:
-/// a dotfile (`/.env`, `/api/.git/config`) or a PHP script (`/info.php`, `/info.php.bak`).
-/// Relayed, such requests reach the upstream from the relay's address and count against
-/// its limit and reputation there. `/.well-known` is a standard location (RFC 8615), not a
-/// dotfile. This cuts noise and protects nothing: an encoded dot, for one, passes.
+/// Whether `path` looks like what scanners try on every host and no Emby server has: a
+/// dotfile (`/.env`, `/api/.git/config`) or a PHP script (`/info.php`, `/info.php.bak`).
+/// `/.well-known` is a standard location (RFC 8615), not a dotfile. Names in Emby paths may
+/// look the same (`/Artists/.38 Special`), so the path alone does not tell a scan. Encoded
+/// characters are not decoded: this is for noise, not protection.
 pub fn is_scan(path: &str) -> bool {
-    let mut segments = strip_emby(path).split('/').skip(1).peekable();
-    if segments
-        .peek()
-        .is_some_and(|s| BY_NAME.iter().any(|n| is(s, n)))
-    {
-        return false;
-    }
-    segments.any(|s| {
+    path.split('/').any(|s| {
         (s.starts_with('.') && !is(s, ".well-known"))
             || s.as_bytes()
                 .windows(4)
@@ -370,7 +353,6 @@ mod tests {
         }
         for path in [
             "/",
-            "*",
             "/emby",
             "/emby/",
             "/emby/System/Info/Public",
@@ -379,9 +361,6 @@ mod tests {
             "/web/index.html",
             "/phpinfo",
             "/.well-known/assetlinks.json",
-            "/emby/Artists/.38%20Special",
-            "/Persons/.x/Images/Primary",
-            "/emby/studios/.php",
         ] {
             assert!(!is_scan(path), "{path}");
         }
