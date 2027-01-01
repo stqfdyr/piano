@@ -8,8 +8,9 @@ formatting settings work unchanged.
 - Upstream: `https://github.com/cloudflare/pingora`
 - Base commit: `34bda86c92b486ed09f8fc8b37719b7fdbcaff7d` (2026-12-07, workspace version 0.9.0)
 - Upstream checked up to: `34bda86c92b486ed09f8fc8b37719b7fdbcaff7d` (2026-12-18). The
-  weekly `upstream` workflow fails once upstream main moves past it; after looking at the
-  new commits (and merging what piano needs), move it to the commit checked.
+  weekly `upstream` workflow fails when a security advisory was published since that date,
+  or when upstream main has new commits and the date is four weeks old; after looking at
+  them (and merging what piano needs), move both to the commit and day checked.
 - License: Apache-2.0, `LICENSE` and the per-crate `LICENSE` files kept as they are.
 
 Format fork code with its own settings (`.rustfmt.toml`, edition 2021): run

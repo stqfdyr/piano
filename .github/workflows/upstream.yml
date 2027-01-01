@@ -1,8 +1,9 @@
 name: upstream
 
-# Fails when cloudflare/pingora main has moved past the commit that
-# third_party/pingora/PATCHES.md records as checked, so that upstream fixes get looked at
-# the same week. Separate from ci: a pending upstream change must not hold back a release.
+# Weekly look at cloudflare/pingora. Fails when a security advisory was published since the
+# date of "Upstream checked up to" in third_party/pingora/PATCHES.md, or when main has new
+# commits and that date is four weeks old. Separate from ci: a pending upstream change must
+# not hold back a release.
 on:
   schedule:
     - cron: '41 3 * * 1'
@@ -21,18 +22,30 @@ jobs:
           persist-credentials: false
           sparse-checkout: third_party/pingora/PATCHES.md
           sparse-checkout-cone-mode: false
-      - name: Compare upstream main with the commit checked last
+      - name: Look for advisories and for commits due a check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          checked=$(sed -n 's/^- Upstream checked up to:[^0-9a-f]*\([0-9a-f]\{40\}\).*/\1/p' third_party/pingora/PATCHES.md)
-          test -n "$checked" || { echo "::error::no full commit after 'Upstream checked up to:' in PATCHES.md"; exit 1; }
+          read -r checked date < <(sed -n 's/^- Upstream checked up to:[^0-9a-f]*\([0-9a-f]\{40\}\)[^(]*(\([0-9-]\{10\}\)).*/\1 \2/p' third_party/pingora/PATCHES.md) || true
+          test -n "$date" || { echo "::error::no full commit and date after 'Upstream checked up to:' in PATCHES.md"; exit 1; }
+          failed=0
+          advisories=$(gh api 'repos/cloudflare/pingora/security-advisories?per_page=100' \
+            -q ".[] | select(.published_at[0:10] >= \"$date\") | .ghsa_id + \" \" + .severity + \" \" + .summary")
+          if [ -n "$advisories" ]; then
+            echo "::error::pingora published security advisories since $date"
+            echo "$advisories"
+            failed=1
+          fi
           head=$(gh api repos/cloudflare/pingora/commits/main -q .sha)
           if [ "$head" = "$checked" ]; then
             echo "upstream main is still $checked"
-            exit 0
+            exit "$failed"
           fi
-          echo "::error::cloudflare/pingora main has moved past $checked"
           gh api "repos/cloudflare/pingora/compare/$checked...$head" \
             -q '.status, (.commits[] | .sha[0:12] + " " + (.commit.message | split("\n")[0]))'
-          exit 1
+          days=$(( ($(date +%s) - $(date -d "$date" +%s)) / 86400 ))
+          if [ "$days" -ge 28 ]; then
+            echo "::error::cloudflare/pingora main has moved past $checked, last checked $days days ago"
+            failed=1
+          fi
+          exit "$failed"
