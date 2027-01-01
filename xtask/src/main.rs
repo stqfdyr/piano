@@ -3,11 +3,11 @@
 //! - `ci`: format check, clippy with warnings denied, tests, dependency policy.
 //! - `dist`: static musl release binary for x86-64-v2 hosts and the release archive
 //!   (binary, service files, install script), each with a sha256 file.
-//! - `deploy HOST (--release TAG | --local | --rollback) [--instance NAME]`: installs on
+//! - `deploy HOST (--release TAG | --local) [--instance NAME]`: installs on
 //!   HOST over ssh with `contrib/install.sh` and switches a running daemon with
 //!   `piano upgrade`. `--release` takes a GitHub release of this repository, checked
-//!   against its sha256 and build attestation; `--local` builds with `dist`;
-//!   `--rollback` goes back to the binary installed before.
+//!   against its sha256 and build attestation; an older tag goes back. `--local` builds
+//!   with `dist`.
 
 #![forbid(unsafe_code)]
 
@@ -365,7 +365,7 @@ const REMOTE_DIR_PREFIX: &str = "/tmp/piano-deploy.";
 const DOWNLOAD_LIMIT: Duration = Duration::from_secs(300);
 /// `gh attestation verify` fetches the attestation and the signing roots.
 const ATTESTATION_LIMIT: Duration = Duration::from_secs(120);
-const DEPLOY_USAGE: &str = "deploy HOST (--release TAG | --local | --rollback) [--instance NAME]";
+const DEPLOY_USAGE: &str = "deploy HOST (--release TAG | --local) [--instance NAME]";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Deploy<'a> {
@@ -381,8 +381,6 @@ enum Source<'a> {
     Release(&'a str),
     /// Built here with `dist`.
     Local,
-    /// The binary installed before the current one.
-    Rollback,
 }
 
 fn parse_deploy<'a>(args: &[&'a str]) -> Result<Deploy<'a>> {
@@ -392,12 +390,11 @@ fn parse_deploy<'a>(args: &[&'a str]) -> Result<Deploy<'a>> {
     let mut source = None;
     let mut set = |s| match source.replace(s) {
         None => Ok(()),
-        Some(_) => Err("give one of --release, --local and --rollback".to_owned()),
+        Some(_) => Err("give one of --release and --local".to_owned()),
     };
     let mut args = args.iter();
     while let Some(&a) = args.next() {
         match a {
-            "--rollback" => set(Source::Rollback)?,
             "--local" => set(Source::Local)?,
             "--release" => {
                 let tag = *args.next().ok_or_else(usage)?;
@@ -540,7 +537,6 @@ fn ssh(host: &str) -> Command {
 fn deploy(d: &Deploy<'_>) -> Result {
     let contrib = |dir: &Path| -> Vec<PathBuf> { CONTRIB.iter().map(|f| dir.join(f)).collect() };
     let (files, binary) = match d.source {
-        Source::Rollback => (contrib(&root().join("contrib")), None),
         Source::Local => {
             let built = dist()?;
             let name = built
@@ -551,7 +547,7 @@ fn deploy(d: &Deploy<'_>) -> Result {
             let mut files = contrib(&root().join("contrib"));
             files.push(built.with_file_name(format!("{name}.sha256")));
             files.push(built);
-            (files, Some(name))
+            (files, name)
         }
         Source::Release(tag) => {
             // Everything the release ships, not what this checkout would ship: its
@@ -565,10 +561,9 @@ fn deploy(d: &Deploy<'_>) -> Result {
                         .collect::<std::io::Result<Vec<_>>>()
                 })
                 .map_err(|e| format!("{}: {e}", dir.display()))?;
-            (files, Some("piano".to_owned()))
+            (files, "piano".to_owned())
         }
     };
-    let rollback = d.source == Source::Rollback;
 
     let mut mktemp = ssh(d.host);
     mktemp.args(["mktemp", "-d", &format!("{REMOTE_DIR_PREFIX}XXXXXX")]);
@@ -603,15 +598,7 @@ fn deploy(d: &Deploy<'_>) -> Result {
 
     // The script removes the directory itself, whatever happens.
     let mut remote = ssh(d.host);
-    remote.args([
-        "sh",
-        "-s",
-        "--",
-        if rollback { "rollback" } else { "install" },
-        &dir,
-        d.instance.unwrap_or("-"),
-    ]);
-    remote.args(binary.as_deref());
+    remote.args(["sh", "-s", "--", &dir, d.instance.unwrap_or("-"), &binary]);
     run_bounded(
         "install",
         remote,
@@ -619,16 +606,6 @@ fn deploy(d: &Deploy<'_>) -> Result {
         Some(DEPLOY_SH.as_bytes()),
         false,
     )?;
-    if !rollback {
-        let instance = d
-            .instance
-            .map(|i| format!(" --instance {i}"))
-            .unwrap_or_default();
-        println!(
-            "to go back: cargo xtask deploy {}{instance} --rollback",
-            d.host
-        );
-    }
     Ok(())
 }
 
@@ -699,14 +676,12 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_deploy(&["--rollback", "root@relay-1"])
-                .unwrap()
-                .source,
-            Source::Rollback
-        );
-        assert_eq!(
-            parse_deploy(&["a", "--local"]).unwrap().source,
-            Source::Local
+            parse_deploy(&["--local", "root@relay-1"]).unwrap(),
+            Deploy {
+                host: "root@relay-1",
+                instance: None,
+                source: Source::Local,
+            }
         );
         for bad in [
             &[][..],
@@ -717,7 +692,8 @@ mod tests {
             &["a", "--local", "--instance", "Bad/Name"],
             &["a;b", "--local"],
             &["a", "--force"],
-            &["a", "--local", "--rollback"],
+            &["a", "--local", "--release", "v0.1.0"],
+            &["a", "--rollback"],
             &["a", "--release"],
             &["a", "--release", "0.1.0"],
             &["a", "--release", "v../x"],

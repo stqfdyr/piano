@@ -1,15 +1,15 @@
 #!/bin/sh
 # Remote half of cargo xtask deploy: fed to sh -s over ssh, run as root.
 #
-#   install  DIR INSTANCE BINARY   install DIR/BINARY, checked against DIR/BINARY.sha256
-#   rollback DIR INSTANCE          go back to /usr/local/bin/piano.prev
+#   DIR INSTANCE BINARY   install DIR/BINARY, checked against DIR/BINARY.sha256
 #
 # DIR is a /tmp/piano-deploy.* directory that also holds the files of contrib/;
 # it is removed at the end. INSTANCE is - for the default service. A running
 # daemon is switched with piano upgrade, so streams keep playing; one that is
 # not running stays stopped. When a step fails, the binary on disk goes back to
 # the one that was there and the daemon keeps serving it; when that cannot be done
-# either, the message says what is on disk and what runs.
+# either, the message says what is on disk and what runs. The binary replaced is
+# kept as piano.prev only until the new one serves or the old one is back.
 set -eu
 
 die() {
@@ -17,8 +17,8 @@ die() {
 	exit 1
 }
 
-[ $# -ge 3 ] || die "usage: install|rollback DIR INSTANCE [BINARY]"
-mode=$1 dir=$2 instance=$3
+[ $# -eq 3 ] || die "usage: DIR INSTANCE BINARY"
+dir=$1 instance=$2 name=$3
 case $dir in
 *..* | *[!A-Za-z0-9/._-]*) die "unexpected directory $dir" ;;
 /tmp/piano-deploy.*) ;;
@@ -103,22 +103,12 @@ install_bin() {
 	printf '%s\n' "$out" | sed -e '/^$/d' -e '/^next:/d'
 }
 
-case $mode in
-install)
-	[ $# -eq 4 ] || die "install needs BINARY"
-	case $4 in
-	*/* | .*) die "bad binary name $4" ;;
-	esac
-	(cd "$dir" && sha256sum -c "$4.sha256" >/dev/null) || die "$4: checksum mismatch"
-	new=$dir/$4
-	chmod 0755 "$new"
-	;;
-rollback)
-	[ -f "$prev" ] || die "no $prev to go back to"
-	new=$prev
-	;;
-*) die "unknown mode $mode" ;;
+case $name in
+*/* | .*) die "bad binary name $name" ;;
 esac
+(cd "$dir" && sha256sum -c "$name.sha256" >/dev/null) || die "$name: checksum mismatch"
+new=$dir/$name
+chmod 0755 "$new"
 
 version=$("$new" --version) || die "$new does not run"
 rc=0
@@ -143,6 +133,8 @@ restore() {
 		die "$1, and $prev is not the binary that was installed ($(short "$old_sum")): $bin stays $(short "$(sum "$bin")"); put the old one back by hand"
 	install_bin "$prev" >/dev/null ||
 		die "$1, and putting the previous binary back failed: $bin is $(short "$(sum "$bin")")"
+	# Now the binary that failed.
+	rm -f "$prev"
 	echo "deploy: put the previous binary back ($(short "$old_sum"))" >&2
 }
 
@@ -158,9 +150,11 @@ echo "deploy: $bin $(short "$old_sum") -> $(short "$new_sum")"
 
 if [ -z "$pid" ]; then
 	echo "deploy: no daemon answers on the control socket of $config; installed only"
+	[ ! -f "$prev" ] || echo "deploy: $prev stays, as the new binary has not served yet"
 	exit 0
 fi
 if [ "$(field "$before" 2)" = "$new_sum" ]; then
+	rm -f "$prev"
 	echo "deploy: pid $pid already runs it"
 	exit 0
 fi
@@ -177,7 +171,7 @@ for _ in 1 2 3; do
 done
 now=$(field "$after" 1)
 reported=$(field "$after" 2)
-# A binary older than the report (a rollback) is taken on its new pid alone.
+# A release older than the report is taken on its new pid alone.
 if [ -z "$now" ] || [ "$now" = "$pid" ] || { [ -n "$reported" ] && [ "$reported" != "$new_sum" ]; }; then
 	what="after the upgrade pid ${now:-?} does not report the deployed binary"
 	restore "$what"
@@ -188,4 +182,5 @@ if [ -z "$now" ] || [ "$now" = "$pid" ] || { [ -n "$reported" ] && [ "$reported"
 	die "$what, and switching back failed: $(serving "$back"); run piano upgrade by hand"
 fi
 [ -n "$reported" ] || echo "deploy: this binary does not report its checksum; going by its new pid"
+rm -f "$prev"
 echo "deploy: pid $pid -> $now, $version"
