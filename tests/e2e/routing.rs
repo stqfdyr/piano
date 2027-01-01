@@ -68,6 +68,28 @@ async fn blocked_paths_get_404_without_reaching_the_origin() {
     assert_eq!(w.origin.requests(), 1, "an unblocked path is relayed");
 }
 
+#[tokio::test]
+async fn scans_get_404_without_reaching_the_origin() {
+    let w = world(&[]).await;
+    for proto in [Proto::H1, Proto::H2] {
+        for path in ["/.env", "/emby/.git/config", "/info.php?x=1"] {
+            assert_eq!(get(&w, proto, path).await.status(), 404, "{path}");
+        }
+    }
+    assert_eq!(w.origin.requests(), 0);
+    // Names may look like a scan: a logged-in client and an image request are relayed.
+    for (n, path) in [
+        "/emby/Artists/.38%20Special?api_key=k",
+        "/emby/Artists/.38%20Special/Images/Primary",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        get(&w, Proto::H1, path).await;
+        assert_eq!(w.origin.requests(), n + 1, "{path}");
+    }
+}
+
 /// Sends requests for `hosts` in turn on one connection opened for SITE_HOST and
 /// returns the status lines.
 async fn statuses(w: &World, hosts: &[&str]) -> Vec<String> {

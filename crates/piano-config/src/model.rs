@@ -283,7 +283,8 @@ pub struct Site {
     #[serde(default)]
     pub handoff: Vec<String>,
     /// Path prefixes answered with 404 instead of being relayed. Matching ignores ASCII
-    /// case and an optional leading `/emby`.
+    /// case and an optional leading `/emby`. Dotfiles and PHP scripts, which scanners ask
+    /// every host for, are answered that way too unless the request carries credentials.
     #[serde(default)]
     pub block: Vec<String>,
     /// User-Agent rewrites, tried in order; the first match wins.

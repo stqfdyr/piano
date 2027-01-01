@@ -4,6 +4,7 @@ use crate::follow::{self, Target, TargetKind};
 use crate::headers;
 use crate::image::{self, Images};
 use crate::media;
+use crate::memo;
 use crate::reach::{
     self, AttemptLog, CONNECT_RETRIES, Hop, REFUSED, Reach, clip, is_connect_failure, proto_of,
 };
@@ -610,6 +611,18 @@ impl ProxyHttp for Relay {
             return Ok(true);
         }
         ctx.class = route::classify(path);
+        // Relayed, a scan reaches the upstream from the relay's address and counts against
+        // its limit and reputation there. Clients log in before they ask for anything by
+        // name, except images, and a mounted host may serve any path.
+        if ctx.class == RouteClass::Api
+            && mount.is_none()
+            && route::is_scan(path)
+            && !memo::has_credentials(session.req_header())
+        {
+            ctx.class = RouteClass::Local;
+            respond_local(session, ctx, 404, b"").await?;
+            return Ok(true);
+        }
         ctx.hop = mount.map(|target| Hop {
             target,
             kind: TargetKind::Upstream,

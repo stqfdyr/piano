@@ -56,28 +56,39 @@ const CREDENTIAL_FIELDS: [HeaderName; 5] = [
     COOKIE,
 ];
 
-/// What makes two requests lead to the same target: the site, the host the request
-/// starts at (a mount, or the upstream), the request target, the User-Agent and every
-/// credential field. `None` for a request without credentials, or too long to keep.
-pub(crate) fn key(site: &str, start: Option<&Hop>, req: &RequestHeader) -> Option<Vec<u8>> {
+/// Whether `req` carries credentials, in a header field or in its query.
+pub(crate) fn has_credentials(req: &RequestHeader) -> bool {
+    if CREDENTIAL_FIELDS
+        .iter()
+        .any(|n| req.headers.contains_key(n))
+    {
+        return true;
+    }
     let target = req.raw_path();
     let query = target
         .iter()
         .position(|&b| b == b'?')
         .map_or(&b""[..], |i| &target[i + 1..]);
-    let in_query = query.split(|&b| b == b'&').any(|p| {
+    query.split(|&b| b == b'&').any(|p| {
         let name = p.split(|&b| b == b'=').next().unwrap_or_default();
         CREDENTIAL_PARAMS
             .iter()
             .any(|c| c.as_bytes().eq_ignore_ascii_case(name))
-    });
+    })
+}
+
+/// What makes two requests lead to the same target: the site, the host the request
+/// starts at (a mount, or the upstream), the request target, the User-Agent and every
+/// credential field. `None` for a request without credentials, or too long to keep.
+pub(crate) fn key(site: &str, start: Option<&Hop>, req: &RequestHeader) -> Option<Vec<u8>> {
+    if !has_credentials(req) {
+        return None;
+    }
+    let target = req.raw_path();
     let fields: Vec<&[u8]> = CREDENTIAL_FIELDS
         .iter()
         .flat_map(|n| req.headers.get_all(n).iter().map(HeaderValue::as_bytes))
         .collect();
-    if !in_query && fields.is_empty() {
-        return None;
-    }
     let start = start.map_or("", |h| h.target.host.as_str());
     let ua = req
         .headers

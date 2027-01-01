@@ -157,6 +157,21 @@ async fn mounted_prefix_goes_to_its_host_without_the_prefix() {
 }
 
 #[tokio::test]
+async fn a_mounted_host_may_serve_any_path() {
+    let w = world("", "mounts = { \"/__m/vod1\" = \"vod1.example.net\" }").await;
+    let res = client(w.ca.cert_der(), SITE_HOST, w.relay.addr, Proto::H1)
+        .get(format!(
+            "https://{SITE_HOST}:{}/__m/vod1/__echo/.cache/play.php",
+            w.relay.addr.port()
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(w.origin.requests(), 1);
+}
+
+#[tokio::test]
 async fn absolute_form_targets_are_relayed_by_their_path() {
     let w = world("", "mounts = { \"/__m/vod1\" = \"vod1.example.net\" }").await;
     let port = w.relay.addr.port();

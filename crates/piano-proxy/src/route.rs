@@ -176,6 +176,20 @@ pub fn is_server_domains(path: &str) -> bool {
     n == 3 && is(s[0], "system") && is(s[1], "ext") && is(s[2], "serverdomains")
 }
 
+/// Whether `path` looks like what scanners try on every host and no Emby server has: a
+/// dotfile (`/.env`, `/api/.git/config`) or a PHP script (`/info.php`, `/info.php.bak`).
+/// `/.well-known` is a standard location (RFC 8615), not a dotfile. Names in Emby paths may
+/// look the same (`/Artists/.38 Special`), so the path alone does not tell a scan. Encoded
+/// characters are not decoded: this is for noise, not protection.
+pub fn is_scan(path: &str) -> bool {
+    path.split('/').any(|s| {
+        (s.starts_with('.') && !is(s, ".well-known"))
+            || s.as_bytes()
+                .windows(4)
+                .any(|w| w.eq_ignore_ascii_case(b".php"))
+    })
+}
+
 /// Path prefixes a site answers with 404, stored without a leading `/emby`.
 #[derive(Debug, Default, Clone)]
 pub struct BlockList(Vec<String>);
@@ -317,6 +331,39 @@ mod tests {
         assert!(is_server_domains("/system/ext/serverdomains/"));
         assert!(!is_server_domains("/System/Info/Public"));
         assert!(!is_server_domains("/System/Ext/ServerDomains/x"));
+    }
+
+    #[test]
+    fn scans_are_dotfiles_and_php_scripts() {
+        for path in [
+            "/.env",
+            "/.env.production",
+            "/emby/.env",
+            "/api/v1/.env",
+            "/.git/config",
+            "//.env",
+            "/emby/../etc/passwd",
+            "/info.php",
+            "/admin/phpinfo.PHP",
+            "/info.php.bak",
+            "/info.php~",
+            "/index.php/_environment",
+        ] {
+            assert!(is_scan(path), "{path}");
+        }
+        for path in [
+            "/",
+            "/emby",
+            "/emby/",
+            "/emby/System/Info/Public",
+            "/emby/Videos/1/stream.mkv",
+            "/emby/Videos/1/ms1/Subtitles/3/Stream.srt",
+            "/web/index.html",
+            "/phpinfo",
+            "/.well-known/assetlinks.json",
+        ] {
+            assert!(!is_scan(path), "{path}");
+        }
     }
 
     #[test]
