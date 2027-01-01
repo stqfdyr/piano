@@ -15,7 +15,7 @@ Releases hold a static binary for x86-64 Linux (`x86-64-v2`, about 2009 onwards)
 files for systemd and OpenRC, and an install script:
 
 ```sh
-V=0.8.0
+V=0.8.1
 gh release download v$V --repo stqfdyr/piano --pattern 'piano-*'
 sha256sum -c piano-$V-x86_64-linux-musl.tar.gz.sha256
 gh attestation verify piano-$V-x86_64-linux-musl.tar.gz --repo stqfdyr/piano
