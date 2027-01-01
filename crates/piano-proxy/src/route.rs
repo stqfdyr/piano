@@ -176,6 +176,37 @@ pub fn is_server_domains(path: &str) -> bool {
     n == 3 && is(s[0], "system") && is(s[1], "ext") && is(s[2], "serverdomains")
 }
 
+/// Collections whose items are addressed by name, which may be anything: `/Artists/.38 Special`.
+const BY_NAME: [&str; 6] = [
+    "artists",
+    "gamegenres",
+    "genres",
+    "musicgenres",
+    "persons",
+    "studios",
+];
+
+/// Whether `path` asks for something no Emby server has but scanners try on every host:
+/// a dotfile (`/.env`, `/api/.git/config`) or a PHP script (`/info.php`, `/info.php.bak`).
+/// Relayed, such requests reach the upstream from the relay's address and count against
+/// its limit and reputation there. `/.well-known` is a standard location (RFC 8615), not a
+/// dotfile. This cuts noise and protects nothing: an encoded dot, for one, passes.
+pub fn is_scan(path: &str) -> bool {
+    let mut segments = strip_emby(path).split('/').skip(1).peekable();
+    if segments
+        .peek()
+        .is_some_and(|s| BY_NAME.iter().any(|n| is(s, n)))
+    {
+        return false;
+    }
+    segments.any(|s| {
+        (s.starts_with('.') && !is(s, ".well-known"))
+            || s.as_bytes()
+                .windows(4)
+                .any(|w| w.eq_ignore_ascii_case(b".php"))
+    })
+}
+
 /// Path prefixes a site answers with 404, stored without a leading `/emby`.
 #[derive(Debug, Default, Clone)]
 pub struct BlockList(Vec<String>);
@@ -317,6 +348,43 @@ mod tests {
         assert!(is_server_domains("/system/ext/serverdomains/"));
         assert!(!is_server_domains("/System/Info/Public"));
         assert!(!is_server_domains("/System/Ext/ServerDomains/x"));
+    }
+
+    #[test]
+    fn scans_are_dotfiles_and_php_scripts() {
+        for path in [
+            "/.env",
+            "/.env.production",
+            "/emby/.env",
+            "/api/v1/.env",
+            "/.git/config",
+            "//.env",
+            "/emby/../etc/passwd",
+            "/info.php",
+            "/admin/phpinfo.PHP",
+            "/info.php.bak",
+            "/info.php~",
+            "/index.php/_environment",
+        ] {
+            assert!(is_scan(path), "{path}");
+        }
+        for path in [
+            "/",
+            "*",
+            "/emby",
+            "/emby/",
+            "/emby/System/Info/Public",
+            "/emby/Videos/1/stream.mkv",
+            "/emby/Videos/1/ms1/Subtitles/3/Stream.srt",
+            "/web/index.html",
+            "/phpinfo",
+            "/.well-known/assetlinks.json",
+            "/emby/Artists/.38%20Special",
+            "/Persons/.x/Images/Primary",
+            "/emby/studios/.php",
+        ] {
+            assert!(!is_scan(path), "{path}");
+        }
     }
 
     #[test]

@@ -604,7 +604,7 @@ impl ProxyHttp for Relay {
             respond_local(session, ctx, 200, b"ok\n").await?;
             return Ok(true);
         }
-        if site.policy.block.blocks(path) {
+        if site.policy.block.blocks(path) || route::is_scan(path) {
             ctx.class = RouteClass::Local;
             respond_local(session, ctx, 404, b"").await?;
             return Ok(true);
